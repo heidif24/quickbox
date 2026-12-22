@@ -6,7 +6,7 @@ import {
   signOut, updateProfile, type User,
 } from "firebase/auth";
 import {
-  addDoc, collection, deleteDoc, doc, GeoPoint, onSnapshot, orderBy, query,
+  addDoc, collection, deleteDoc, doc, GeoPoint, getDoc, onSnapshot, orderBy, query,
   runTransaction, serverTimestamp, updateDoc, where,
 } from "firebase/firestore";
 import {
@@ -93,7 +93,7 @@ export default function Home() {
       async (snap) => {
         const found = await Promise.all(snap.docs.map(async (offer) => {
           const deliveryId = String(offer.data().deliveryId);
-          const deliverySnap = await import("firebase/firestore").then(({ getDoc }) => getDoc(doc(db, "deliveries", deliveryId)));
+          const deliverySnap = await getDoc(doc(db, "deliveries", deliveryId));
           return deliverySnap.exists() ? ({ id: deliverySnap.id, ...deliverySnap.data() } as Delivery) : null;
         }));
         setDeliveries(found.filter((item): item is Delivery => item !== null));
@@ -128,15 +128,16 @@ export default function Home() {
       if (authMode === "register") {
         const credential = await createUserWithEmailAndPassword(auth, authForm.email.trim(), authForm.password);
         await updateProfile(credential.user, { displayName: authForm.name.trim() });
-        if (!db) throw new Error("Firebase Firestore is not configured.");
-        await runTransaction(db, async (transaction) => {
-          transaction.set(doc(db, "users", credential.user.uid), {
+        const firestore = db;
+        if (!firestore) throw new Error("Firebase Firestore is not configured.");
+        await runTransaction(firestore, async (transaction) => {
+          transaction.set(doc(firestore, "users", credential.user.uid), {
             uid: credential.user.uid, displayName: authForm.name.trim(),
             email: credential.user.email ?? authForm.email.trim(), role,
             createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
           });
           if (role === "courier") {
-            transaction.set(doc(db, "couriers", credential.user.uid), {
+            transaction.set(doc(firestore, "couriers", credential.user.uid), {
               uid: credential.user.uid, displayName: authForm.name.trim(),
               available: false, approved: false, vehicleType: "bicycle",
               location: null, geohash: null, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
@@ -166,6 +167,9 @@ export default function Home() {
     if (!user || !db) return;
     if (!form.item.trim() || !form.pickup.trim() || !form.dropoff.trim()) {
       setError("Add the item, collection address and delivery address."); return;
+    }
+    if (!pickupPoint) {
+      setError("Capture your current pickup location so QuickBox can find nearby couriers."); return;
     }
     const priceMinor = Math.round(Number(form.price) * 100);
     if (!Number.isFinite(priceMinor) || priceMinor < 200) { setError("The delivery price must be at least €2.00."); return; }
@@ -215,6 +219,9 @@ export default function Home() {
 
   async function toggleAvailability() {
     if (!user || !db || !courier?.approved) return;
+    if (!courier.available && !courier.location) {
+      setError("Update your current location before going online."); return;
+    }
     try {
       await updateDoc(doc(db, "couriers", user.uid), { available: !courier.available, updatedAt: serverTimestamp() });
       say(courier.available ? "You are now offline." : "You are now available.");

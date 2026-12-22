@@ -40,6 +40,7 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['customerUid','item','category','pickupAddress','dropoffAddress','note','priceMinor','courierFeeMinor','platformFeeMinor','status','courierUid','pickupPoint','dropoffPoint','createdAt','updatedAt'])
         && request.resource.data.customerUid == request.auth.uid
         && request.resource.data.status == 'searching' && request.resource.data.courierUid == null
+        && request.resource.data.pickupPoint is latlng
         && request.resource.data.priceMinor is int && request.resource.data.priceMinor >= 200
         && request.resource.data.item is string && request.resource.data.item.size() > 0
         && request.resource.data.pickupAddress is string && request.resource.data.dropoffAddress is string;
