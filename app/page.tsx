@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowUpRight, Bike, Box, Check, CheckCircle2, ChevronRight, Compass, CreditCard, Euro, LocateFixed, MapPin, Package, Plus, Route, Send, ShieldCheck, ShoppingBag, Sparkles, Wallet } from "lucide-react";
 
 type Status = "searching"|"accepted"|"collected"|"delivered"|"cancelled";
@@ -93,7 +93,7 @@ export default function Home(){
   {toast&&<div className="toast">{toast}</div>}
  </main>
 }
-function Stat({label,value,icon}:{label:string;value:string|number;icon:React.ReactNode}){return <div className="statcard"><div className="stat-top"><span>{label}</span>{icon}</div><div className="stat-value">{value}</div><div className="small muted">Across this demo workspace</div></div>}
-function Field({label,children}:{label:string;children:React.ReactNode}){return <div className="field"><label>{label}</label>{children}</div>}
+function Stat({label,value,icon}:{label:string;value:string|number;icon:ReactNode}){return <div className="statcard"><div className="stat-top"><span>{label}</span>{icon}</div><div className="stat-value">{value}</div><div className="small muted">Across this demo workspace</div></div>}
+function Field({label,children}:{label:string;children:ReactNode}){return <div className="field"><label>{label}</label>{children}</div>}
 function Empty({title,text}:{title:string;text:string}){return <div className="empty"><div className="emptyicon"><Package size={22}/></div><div style={{fontWeight:800,fontSize:13,color:"#55645a"}}>{title}</div><div className="small" style={{marginTop:5}}>{text}</div></div>}
 function DeliveryRow({d}:{d:Delivery}){const Icon=d.category==="Shopping"?ShoppingBag:d.category==="Documents"?Send:Package;return <div className="job"><div className="jobicon"><Icon size={18}/></div><div className="jobmain"><div className="jobtitle">{d.item}</div><div className="jobroute">{d.from} → {d.to}</div><div style={{marginTop:6}}><span className={"tag "+(d.status==="delivered"?"":"gray")}>{statusText[d.status]}</span></div></div><div style={{textAlign:"right"}}><div className="jobprice">{money(d.fee)}</div><div className="jobroute">QB-{idShort(d.id)}</div></div></div>}
