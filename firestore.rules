@@ -12,6 +12,11 @@ service cloud.firestore {
       return courierApproved(uid)
         && get(/databases/$(database)/documents/couriers/$(uid)).data.available == true;
     }
+    function hasActiveOffer(deliveryId, uid) {
+      return exists(/databases/$(database)/documents/deliveryOffers/$(uid + '_' + deliveryId))
+        && get(/databases/$(database)/documents/deliveryOffers/$(uid + '_' + deliveryId)).data.courierUid == uid
+        && get(/databases/$(database)/documents/deliveryOffers/$(uid + '_' + deliveryId)).data.status == 'offered';
+    }
     match /users/{uid} {
       allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid)
@@ -47,14 +52,15 @@ service cloud.firestore {
       allow read: if signedIn() && (
         resource.data.customerUid == request.auth.uid
         || resource.data.courierUid == request.auth.uid
-        || (resource.data.status == 'searching' && courierAvailable(request.auth.uid))
+        || (resource.data.status == 'searching' && hasActiveOffer(deliveryId, request.auth.uid))
       );
       allow update: if signedIn() && (
         (resource.data.customerUid == request.auth.uid && resource.data.status == 'searching'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['item','category','pickupAddress','dropoffAddress','note','updatedAt']))
         ||
         (resource.data.status == 'searching' && resource.data.courierUid == null
-          && courierAvailable(request.auth.uid) && request.resource.data.courierUid == request.auth.uid
+          && courierAvailable(request.auth.uid) && hasActiveOffer(deliveryId, request.auth.uid)
+          && request.resource.data.courierUid == request.auth.uid
           && request.resource.data.status == 'accepted'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['courierUid','status','updatedAt']))
         ||

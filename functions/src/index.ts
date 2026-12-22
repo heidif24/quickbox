@@ -57,7 +57,7 @@ export const dispatchNewDelivery = onDocumentCreated("deliveries/{deliveryId}", 
 
   const batch = db.batch();
   for (const courier of nearby) {
-    const offerRef = db.collection("deliveryOffers").doc();
+    const offerRef = db.collection("deliveryOffers").doc(`${courier.uid}_${snapshot.id}`);
     batch.create(offerRef, {
       courierUid: courier.uid,
       deliveryId: snapshot.id,
