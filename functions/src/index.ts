@@ -2,6 +2,7 @@ import { initializeApp } from "firebase-admin/app";
 import { FieldValue, GeoPoint, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { logger } from "firebase-functions";
+import { getMessaging } from "firebase-admin/messaging";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 initializeApp();
@@ -121,4 +122,45 @@ export const approveCourier = onCall({ region: "europe-west1" }, async (request)
     updatedAt: FieldValue.serverTimestamp(),
   });
   return { uid, approved: true };
+});
+
+
+export const notifyCourierOfOffer = onDocumentCreated({
+  document: "deliveryOffers/{offerId}",
+  region: "europe-west1",
+}, async (event) => {
+  const offer = event.data?.data();
+  if (!offer || typeof offer.courierUid !== "string" || typeof offer.deliveryId !== "string") return;
+
+  const tokenSnapshot = await db.collection("deviceTokens").doc(offer.courierUid).get();
+  const token = tokenSnapshot.data()?.token;
+  if (typeof token !== "string" || !token) return;
+
+  const deliverySnapshot = await db.collection("deliveries").doc(offer.deliveryId).get();
+  if (!deliverySnapshot.exists) return;
+  const delivery = deliverySnapshot.data()!;
+  try {
+    await getMessaging().send({
+      token,
+      notification: {
+        title: "A QuickBox delivery is nearby",
+        body: `${String(delivery.item ?? "New delivery")} · ${Math.round(Number(offer.distanceMetres ?? 0))} m away`,
+      },
+      data: {
+        deliveryId: offer.deliveryId,
+        url: "/",
+      },
+      webpush: {
+        notification: { requireInteraction: true },
+        fcmOptions: { link: "/" },
+      },
+    });
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "messaging/registration-token-not-registered" || code === "messaging/invalid-registration-token") {
+      await tokenSnapshot.ref.delete();
+    } else {
+      logger.error("Could not notify courier about delivery offer", { courierUid: offer.courierUid, error });
+    }
+  }
 });

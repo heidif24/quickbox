@@ -72,6 +72,15 @@ service cloud.firestore {
       );
       allow delete: if isAdmin() || (signedIn() && resource.data.customerUid == request.auth.uid && resource.data.status == 'searching');
     }
+    match /deviceTokens/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create, update: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.keys().hasOnly(['uid','token','updatedAt'])
+        && request.resource.data.token is string
+        && request.resource.data.token.size() > 0;
+      allow delete: if isOwner(uid) || isAdmin();
+    }
     match /deliveryOffers/{offerId} {
       allow read: if signedIn() && resource.data.courierUid == request.auth.uid;
       allow write: if false;
