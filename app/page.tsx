@@ -80,9 +80,10 @@ export default function Home() {
 
   useEffect(() => {
     if (!user || !profile || !db) return;
+    const firestore = db;
     if (profile.role === "customer") {
       return onSnapshot(
-        query(collection(db, "deliveries"), where("customerUid", "==", user.uid), orderBy("createdAt", "desc")),
+        query(collection(firestore, "deliveries"), where("customerUid", "==", user.uid), orderBy("createdAt", "desc")),
         (snap) => setDeliveries(snap.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))),
         (reason) => setError(reason.message),
       );
@@ -93,7 +94,7 @@ export default function Home() {
       async (snap) => {
         const found = await Promise.all(snap.docs.map(async (offer) => {
           const deliveryId = String(offer.data().deliveryId);
-          const deliverySnap = await getDoc(doc(db, "deliveries", deliveryId));
+          const deliverySnap = await getDoc(doc(firestore, "deliveries", deliveryId));
           return deliverySnap.exists() ? ({ id: deliverySnap.id, ...deliverySnap.data() } as Delivery) : null;
         }));
         setDeliveries(found.filter((item): item is Delivery => item !== null));
@@ -191,11 +192,12 @@ export default function Home() {
   }
 
   async function accept(item: Delivery) {
-    if (!user || !db) return;
+    const firestore = db;
+    if (!user || !firestore) return;
     setBusyId(item.id); setError("");
     try {
-      await runTransaction(db, async (transaction) => {
-        const reference = doc(db, "deliveries", item.id);
+      await runTransaction(firestore, async (transaction) => {
+        const reference = doc(firestore, "deliveries", item.id);
         const current = await transaction.get(reference);
         if (!current.exists() || current.data().status !== "searching" || current.data().courierUid) {
           throw new Error("This delivery has already been accepted.");
