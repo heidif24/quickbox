@@ -14,9 +14,9 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 messaging.onBackgroundMessage((payload) => {
-  const title = payload.notification?.title || "QuickBox";
+  const title = payload.data?.title || "QuickBox";
   const options = {
-    body: payload.notification?.body || "A delivery opportunity is waiting.",
+    body: payload.data?.body || "A delivery opportunity is waiting.",
     data: payload.data || {},
     requireInteraction: true,
   };

@@ -142,16 +142,14 @@ export const notifyCourierOfOffer = onDocumentCreated({
   try {
     await getMessaging().send({
       token,
-      notification: {
+      data: {
         title: "A QuickBox delivery is nearby",
         body: `${String(delivery.item ?? "New delivery")} · ${Math.round(Number(offer.distanceMetres ?? 0))} m away`,
-      },
-      data: {
         deliveryId: offer.deliveryId,
         url: "/",
       },
       webpush: {
-        notification: { requireInteraction: true },
+        headers: { Urgency: "high" },
         fcmOptions: { link: "/" },
       },
     });
