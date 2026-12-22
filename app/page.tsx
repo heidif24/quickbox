@@ -24,7 +24,7 @@ type Delivery = {
   status: Status; courierUid: string | null; createdAt?: { toDate?: () => Date };
 };
 type Profile = { uid: string; displayName: string; email: string; role: Role };
-type CourierProfile = { approved: boolean; available: boolean; vehicleType?: string };
+type CourierProfile = { approved: boolean; available: boolean; vehicleType?: string; location?: GeoPoint | null };
 const money = (minor: number) => new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(minor / 100);
 const statusLabel: Record<Status, string> = {
   searching: "Finding a courier", accepted: "Courier assigned", collected: "On the way",
