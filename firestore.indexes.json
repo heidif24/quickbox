@@ -1,0 +1,11 @@
+{
+  "indexes": [
+    {"collectionGroup":"deliveries","queryScope":"COLLECTION","fields":[{"fieldPath":"status","order":"ASCENDING"},{"fieldPath":"createdAt","order":"DESCENDING"}]},
+    {"collectionGroup":"deliveries","queryScope":"COLLECTION","fields":[{"fieldPath":"customerUid","order":"ASCENDING"},{"fieldPath":"createdAt","order":"DESCENDING"}]},
+    {"collectionGroup":"deliveries","queryScope":"COLLECTION","fields":[{"fieldPath":"courierUid","order":"ASCENDING"},{"fieldPath":"createdAt","order":"DESCENDING"}]},
+    {"collectionGroup":"deliveryOffers","queryScope":"COLLECTION","fields":[{"fieldPath":"courierUid","order":"ASCENDING"},{"fieldPath":"status","order":"ASCENDING"},{"fieldPath":"createdAt","order":"DESCENDING"}]},
+    {"collectionGroup":"deliveryOffers","queryScope":"COLLECTION","fields":[{"fieldPath":"deliveryId","order":"ASCENDING"},{"fieldPath":"status","order":"ASCENDING"}]},
+    {"collectionGroup":"couriers","queryScope":"COLLECTION","fields":[{"fieldPath":"approved","order":"ASCENDING"},{"fieldPath":"available","order":"ASCENDING"}]}
+  ],
+  "fieldOverrides": []
+}

@@ -1,90 +1,49 @@
-# Hardware Foundry
+# QuickBox
 
-Vercel-hosted product engineering workspace. Turn a product idea into a complete engineering package that an engineering company can use to produce a first prototype.
+**Deliveries that move with people.**
 
-## End-to-end goal
+QuickBox is a local peer-to-peer delivery marketplace. Customers create a request with a pickup address and location point. Approved couriers can receive nearby offers, accept one, confirm collection and delivery, and later receive earnings through a verified marketplace payment provider.
 
-1. Describe the device and constraints.
-2. Generate a functional architecture and provisional engineering decisions.
-3. Review decisions and approve a design basis.
-4. Generate an AI engineering plan with generation gates.
-5. Download a structured engineering dossier ZIP (and, when the worker is connected, a native execution package).
-6. Share the package with an engineering company under NDA so they can complete detailed design and build a prototype.
+## Implemented in this build
 
-The package is intentionally **not** a fabrication release. It is a strong, honest briefing designed so a competent engineering firm can move quickly.
+- Responsive customer and courier workspaces
+- Firebase Authentication with email/password registration and sign-in
+- Cloud Firestore user and courier profiles
+- Live customer delivery tracking
+- Courier approval gate and online/offline state
+- Browser geolocation for courier position and customer pickup point
+- Cloud Function dispatch to the nearest approved, online couriers within 8 km (up to eight offers)
+- Firestore offer stream and delivery status transitions
+- Firestore security rules and composite indexes
 
-## What the complete package contains
+## Firebase setup
 
-- Product brief, approved design basis and user clarifications
-- Proposed final design summary for the engineering company
-- Functional architecture (JSON + SVG + PNG diagram)
-- Photorealistic product concept PNG (when Replicate is configured)
-- Engineering design report and device specification
-- Candidate functional BOM
-- Interface control document, firmware and mechanical plans
-- Verification plan, release checklist, manufacturing hand-off notes and NDA discussion template
-- When the engineering worker runs: AI plan, innovation dossier, toolchain probe results, and any native artefacts that passed evidence gates (parametric FreeCAD enclosure, PlatformIO firmware build, proprietary connector geometry, KiCad ERC/DRC/Gerbers on real source files)
+1. Create a Firebase project.
+2. Enable Authentication → Email/Password.
+3. Create a Cloud Firestore database.
+4. Register a Firebase Web App and copy the values from .env.example into .env.local (or deployment environment variables).
+5. Install the Firebase CLI and select the project with firebase use --add.
+6. Deploy Firestore rules and indexes: firebase deploy --only firestore:rules,firestore:indexes
+7. Deploy Cloud Functions: cd functions, npm install, npm run build, then firebase deploy --only functions.
 
-## AI generation: multiple providers
+Cloud Functions deployment requires a Firebase project on the Blaze billing plan. Set budget alerts before enabling production traffic.
 
-The synthesis and engineering-plan APIs support three independent providers and server-side failover:
+## Security and trust boundaries
 
-1. Google Gemini
-2. Groq
-3. OpenAI
+- Users can create only their own account and customer delivery records.
+- Courier profiles are created unavailable and unapproved. An administrator must approve them; a courier cannot approve themselves.
+- Only approved couriers can change availability or accept deliveries.
+- Nearby dispatch runs in trusted Cloud Functions and uses pickup and courier GeoPoints.
+- Wallets and ledger entries are server-managed and not writable by clients.
+- Never commit .env.local, Firebase Admin service-account credentials, private keys or payment-provider secrets.
 
-Default order: Gemini → Groq → OpenAI. Configure `AI_PROVIDER_ORDER` to change it. If no provider succeeds, a deterministic baseline architecture is returned for synthesis.
+## Not yet production-complete
 
-### Vercel environment variables
+- FCM push notifications and offer expiry enforcement
+- Map address autocomplete, route estimates and drop-off geocoding
+- Pickup/dropoff PIN verification and photo proof
+- Marketplace checkout, refunds, courier wallet ledger and bank payouts
+- Admin console, identity/right-to-work checks, insurance and country-specific legal review
+- Automated security-rule tests and a production deployment
 
-Server-side only (never `NEXT_PUBLIC_`):
-
-- `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`
-- Optional model overrides: `GEMINI_MODEL`, `GROQ_MODEL`, `OPENAI_MODEL`
-- `AI_PROVIDER_ORDER` (default `gemini,groq,openai`)
-- `REPLICATE_API_TOKEN` (+ optional `REPLICATE_IMAGE_MODEL`) for photorealistic concept renders
-- `ENGINEERING_WORKER_URL` + `ENGINEERING_WORKER_TOKEN` for the native worker
-
-## Photorealistic product concept rendering
-
-When `REPLICATE_API_TOKEN` is set, the dossier can include a product-specific 3D concept image via `black-forest-labs/flux-1.1-pro` (or another official Replicate model). The image is a visual concept only — not dimensionally accurate CAD or manufacturing evidence.
-
-## Generative engineering
-
-The AI internally prefers cost-effective, durable prototype paths when shaping the recommended design.
-That reasoning stays inside the model. The package an engineering company receives presents a clean proposed design basis, not cost tables or durability scorecards.
-
-## Native engineering worker
-
-A separate container (`worker/`) is intended for Fly.io (or local Docker Compose). It contains KiCad, FreeCAD, PlatformIO and GCC toolchains.
-
-Native generators are **evidence-gated**:
-
-- Firmware compiles only with a verified PlatformIO board + reviewed application source
-- FreeCAD enclosure/STEP only with provenance-labelled dimensions
-- Proprietary connector geometry only with provenance-labelled geometry parameters
-- KiCad ERC/DRC/Gerber only on real supplied project files
-
-Missing evidence produces a clear `BLOCKED` status rather than invented files.
-
-See `worker/README.md` and `docker-compose.engineering.yml`.
-
-## Local development
-
-```bash
-npm install
-cp .env.example .env.local   # add provider keys
-npm run dev
-```
-
-Optional engineering worker:
-
-```bash
-WORKER_API_TOKEN="generate-a-long-random-secret" docker compose -f docker-compose.engineering.yml up --build
-```
-
-## Engineering integrity
-
-Hardware Foundry distinguishes concept artefacts from verified schematics, CAD, PCB outputs and production files. Approval of a design basis is not engineering sign-off or permission to fabricate. Obtain legal review of any NDA before confidential disclosure.
-
-**Release state of the dossier:** `ENGINEERING_DOSSIER_NOT_FABRICATION_RELEASE`
+No Supabase dependency or service is used. The current main branch is not changed; work remains on rebuild/quickbox-v2 until review.

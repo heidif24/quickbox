@@ -1,0 +1,21 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() { return request.auth != null; }
+    function delivery(deliveryId) {
+      return firestore.get(/databases/(default)/documents/deliveries/$(deliveryId)).data;
+    }
+    match /deliveryProofs/{deliveryId}/{phase}/{fileName} {
+      allow create: if signedIn()
+        && phase in ['pickup', 'dropoff']
+        && delivery(deliveryId).courierUid == request.auth.uid
+        && delivery(deliveryId).status in ['accepted', 'collected']
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow read: if signedIn()
+        && (delivery(deliveryId).customerUid == request.auth.uid
+          || delivery(deliveryId).courierUid == request.auth.uid);
+      allow update, delete: if false;
+    }
+  }
+}
