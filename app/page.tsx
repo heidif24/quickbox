@@ -110,6 +110,35 @@ export default function Home() {
   }, [user, profile, courier?.approved, courier?.available]);
 
   useEffect(() => {
+    if (!user || profile?.role !== "courier" || !courier?.approved || !courier.available || !db) return;
+    if (!navigator.geolocation) {
+      setError("This browser does not support live courier location.");
+      return;
+    }
+    const firestore = db;
+    let lastSavedAt = 0;
+    let lastLatitude = Number.NaN;
+    let lastLongitude = Number.NaN;
+    const watchId = navigator.geolocation.watchPosition((position) => {
+      const { latitude, longitude } = position.coords;
+      const movedMetres = Number.isNaN(lastLatitude) ? Number.POSITIVE_INFINITY :
+        Math.hypot((latitude - lastLatitude) * 111_320,
+          (longitude - lastLongitude) * 111_320 * Math.cos(latitude * Math.PI / 180));
+      if (Date.now() - lastSavedAt < 20_000 && movedMetres < 80) return;
+      lastSavedAt = Date.now();
+      lastLatitude = latitude;
+      lastLongitude = longitude;
+      void updateDoc(doc(firestore, "couriers", user.uid), {
+        location: new GeoPoint(latitude, longitude),
+        updatedAt: serverTimestamp(),
+      }).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not refresh your location."));
+    }, () => setError("Live location permission was lost. You have been taken offline only if you switch availability off."), {
+      enableHighAccuracy: true, maximumAge: 10_000, timeout: 15_000,
+    });
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [user, profile?.role, courier?.approved, courier?.available]);
+
+  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(""), 3500);
     return () => window.clearTimeout(timer);
@@ -336,7 +365,7 @@ export default function Home() {
         {tab === "wallet" && <section className="panel"><div className="panelhead"><div><div className="paneltitle">{isCourier ? "Earnings & wallet" : "Payments"}</div><div className="small muted" style={{ marginTop: 4 }}>Financial records will be shown here.</div></div><Wallet size={20}/></div><div className="notice">Real payments, courier balances and withdrawals are not enabled yet. The next backend stage will add trusted Cloud Functions and a marketplace payment provider. No real money is collected or paid out at this stage.</div></section>}
 
         {error && <div className="notice" role="alert" style={{ marginTop: 12, borderColor: "#efc6c1", color: "#8b3c32" }}>{error}</div>}
-        <div className="notice" style={{ marginTop: 15, display: "flex", gap: 9, alignItems: "flex-start" }}><ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }}/><span><strong>Live account workspace.</strong> Authentication and delivery records use Firebase. Courier dispatch notifications, live geospatial matching, handover codes, payment collection and payouts are still being built.</span></div>
+        <div className="notice" style={{ marginTop: 15, display: "flex", gap: 9, alignItems: "flex-start" }}><ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }}/><span><strong>QuickBox marketplace preview.</strong> Authentication, Firestore delivery tracking and nearby courier matching are connected in this build. Push notifications, handover verification, payments and payouts are not yet enabled.</span></div>
       </section>
     </div>
     {toast && <div className="toast">{toast}</div>}
