@@ -283,7 +283,7 @@ export default function Home() {
   return <main className="shell">
     <header className="topbar">
       <div className="brand"><span className="brandmark"><Box size={21}/></span>quickbox <span className="pill">LIVE MARKETPLACE</span></div>
-      <div style={{ display: "flex", alignItems: "center", gap: 12 }}><span className="pill">{isCourier ? "COURIER" : "CUSTOMER"}</span><button className="btn outline" onClick={() => signOut(auth)}><LogOut size={14}/> Sign out</button></div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}><span className="pill">{isCourier ? "COURIER" : "CUSTOMER"}</span><button className="btn outline" onClick={() => { if (auth) void signOut(auth); }}><LogOut size={14}/> Sign out</button></div>
     </header>
     <div className="layout">
       <aside className="sidebar">
