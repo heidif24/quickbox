@@ -11,8 +11,9 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid)
-        && request.resource.data.keys().hasOnly(['uid','displayName','email','createdAt','updatedAt'])
-        && request.resource.data.uid == uid;
+        && request.resource.data.keys().hasOnly(['uid','displayName','email','role','createdAt','updatedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.role in ['customer','courier'];
       allow update: if isOwner(uid)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName','photoURL','updatedAt']);
       allow delete: if isOwner(uid) || isAdmin();

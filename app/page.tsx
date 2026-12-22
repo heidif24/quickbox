@@ -1,99 +1,331 @@
 "use client";
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowRight, ArrowUpRight, Bike, Box, Check, CheckCircle2, ChevronRight, Compass, CreditCard, Euro, LocateFixed, MapPin, Package, Plus, Route, Send, ShieldCheck, ShoppingBag, Sparkles, Wallet } from "lucide-react";
 
-type Status = "searching"|"accepted"|"collected"|"delivered"|"cancelled";
-type Delivery = {id:string;item:string;category:string;from:string;to:string;note:string;fee:number;courierFee:number;status:Status;createdAt:number;courier?:string;pickupCode:string;dropCode:string};
-type Payout = {id:string;amount:number;status:"processing";createdAt:number};
-type Data = {deliveries:Delivery[];balance:number;totalEarned:number;payouts:Payout[];available:boolean;location:string};
-const KEY="quickbox-demo-v1";
-const blank:Data={deliveries:[],balance:0,totalEarned:0,payouts:[],available:false,location:"Location not shared"};
-const money=(n:number)=>new Intl.NumberFormat("en-IE",{style:"currency",currency:"EUR"}).format(n);
-const idShort=(s:string)=>s.slice(-6).toUpperCase();
-const statusText:Record<Status,string>={searching:"Finding courier",accepted:"Courier assigned",collected:"On the way",delivered:"Delivered",cancelled:"Cancelled"};
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword,
+  signOut, updateProfile, type User,
+} from "firebase/auth";
+import {
+  addDoc, collection, deleteDoc, doc, GeoPoint, onSnapshot, orderBy, query,
+  runTransaction, serverTimestamp, updateDoc, where,
+} from "firebase/firestore";
+import {
+  ArrowRight, Bike, Box, CheckCircle2, Compass, LocateFixed, LogOut,
+  MapPin, Package, Plus, Route, ShieldCheck, Wallet,
+} from "lucide-react";
+import { auth, db, firebaseConfigured, getFirebaseSetupMessage } from "@/lib/firebase";
 
-export default function Home(){
- const [data,setData]=useState<Data>(blank),[ready,setReady]=useState(false);
- const [role,setRole]=useState<"customer"|"courier">("customer");
- const [tab,setTab]=useState<"overview"|"deliveries"|"wallet">("overview");
- const [toast,setToast]=useState("");
- const [locating,setLocating]=useState(false);
- const [amount,setAmount]=useState("");
- const [form,setForm]=useState({item:"",category:"Parcel",from:"",to:"",note:"",fee:"5.50"});
- useEffect(()=>{try{const raw=localStorage.getItem(KEY);if(raw)setData({...blank,...JSON.parse(raw)});}catch{}setReady(true)},[]);
- useEffect(()=>{if(ready)localStorage.setItem(KEY,JSON.stringify(data));},[data,ready]);
- useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(""),3200);return()=>clearTimeout(t)},[toast]);
- const active=data.deliveries.filter(d=>["searching","accepted","collected"].includes(d.status));
- const openOffers=data.deliveries.filter(d=>d.status==="searching");
- const myJobs=data.deliveries.filter(d=>d.courier==="You");
- const completed=data.deliveries.filter(d=>d.status==="delivered");
- const offersCount=useMemo(()=>openOffers.length,[openOffers.length]);
- function say(s:string){setToast(s)}
- function patch(id:string,changes:Partial<Delivery>){setData(p=>({...p,deliveries:p.deliveries.map(d=>d.id===id?{...d,...changes}:d)}))}
- function create(e:FormEvent){e.preventDefault();if(!form.item.trim()||!form.from.trim()||!form.to.trim()){say("Add an item and both addresses to continue.");return}const fee=Math.max(2,Number(form.fee)||5.5);const d:Delivery={id:crypto.randomUUID(),item:form.item.trim(),category:form.category,from:form.from.trim(),to:form.to.trim(),note:form.note.trim(),fee,courierFee:Number((fee*.8).toFixed(2)),status:"searching",createdAt:Date.now(),pickupCode:String(Math.floor(1000+Math.random()*9000)),dropCode:String(Math.floor(1000+Math.random()*9000))};setData(p=>({...p,deliveries:[d,...p.deliveries]}));setForm({item:"",category:"Parcel",from:"",to:"",note:"",fee:"5.50"});setTab("deliveries");say("Request posted. Nearby couriers can now see it.")}
- function accept(d:Delivery){patch(d.id,{status:"accepted",courier:"You"});say("Accepted. Collection details are unlocked.")}
- function collect(d:Delivery){patch(d.id,{status:"collected"});say("Collection confirmed. Safe journey!")}
- function finish(d:Delivery){patch(d.id,{status:"delivered"});setData(p=>({...p,balance:Number((p.balance+d.courierFee).toFixed(2)),totalEarned:Number((p.totalEarned+d.courierFee).toFixed(2))}));say("Completed. Demo earnings added to your wallet.")}
- function availability(){setData(p=>({...p,available:!p.available}));say(data.available?"You are now offline.":"You are available for nearby delivery requests.")}
- function locate(){if(!navigator.geolocation){say("This browser does not support location.");return}setLocating(true);navigator.geolocation.getCurrentPosition(pos=>{setData(p=>({...p,location:pos.coords.latitude.toFixed(4)+", "+pos.coords.longitude.toFixed(4)}));setLocating(false);say("Location updated on this device.");},()=>{setLocating(false);say("Location permission was not granted.");},{enableHighAccuracy:true,timeout:10000})}
- function withdraw(){const n=Number(amount);if(!n||n<=0||n>data.balance){say("Enter an amount within your available balance.");return}setData(p=>({...p,balance:Number((p.balance-n).toFixed(2)),payouts:[{id:crypto.randomUUID(),amount:n,status:"processing",createdAt:Date.now()},...p.payouts]}));setAmount("");say("Demo withdrawal recorded. No real bank transfer was made.")}
- function samples(){const t=Date.now();const list:Delivery[]=[{id:crypto.randomUUID(),item:"Books · small parcel",category:"Parcel",from:"Nijmegen Central Station",to:"Nijmegen-Oost",note:"Keep dry, please.",fee:5.5,courierFee:4.4,status:"searching",createdAt:t,pickupCode:"4821",dropCode:"7316"},{id:crypto.randomUUID(),item:"One bag of groceries",category:"Shopping",from:"Nijmegen city centre",to:"Hatert",note:"One light bag. No chilled items.",fee:6.5,courierFee:5.2,status:"searching",createdAt:t-50000,pickupCode:"1934",dropCode:"8250"}];setData(p=>({...p,deliveries:[...list,...p.deliveries]}));say("Two sample delivery offers added.")}
- const visible=role==="customer"?data.deliveries:[...myJobs,...openOffers];
- if(!ready)return <main className="shell"><div className="brand"><span className="brandmark"><Box/></span>quickbox</div></main>;
- return <main className="shell">
-  <header className="topbar"><div className="brand"><span className="brandmark"><Box size={21}/></span>quickbox <span className="pill">LOCAL DELIVERY NETWORK</span></div><div style={{display:"flex",alignItems:"center",gap:11}}><span className="pill">● DEMO MODE</span><div className="roles"><button className={role==="customer"?"active":""} onClick={()=>{setRole("customer");setTab("overview")}}>Customer</button><button className={role==="courier"?"active":""} onClick={()=>{setRole("courier");setTab("overview")}}>Courier</button></div></div></header>
-  <div className="layout">
-   <aside className="sidebar"><div className="side-label">Workspace</div>
-    <button className={"navbtn "+(tab==="overview"?"active":"")} onClick={()=>setTab("overview")}><Compass size={17}/> Overview</button>
-    <button className={"navbtn "+(tab==="deliveries"?"active":"")} onClick={()=>setTab("deliveries")}><Package size={17}/> {role==="customer"?"My requests":"Delivery offers"}{role==="courier"&&offersCount>0&&<span className="tag" style={{marginLeft:"auto"}}>{offersCount}</span>}</button>
-    <button className={"navbtn "+(tab==="wallet"?"active":"")} onClick={()=>setTab("wallet")}><Wallet size={17}/> {role==="customer"?"Payments":"Earnings & wallet"}</button>
-    <div className="side-label" style={{marginTop:18}}>The idea</div><div style={{padding:"9px 12px",fontSize:11,lineHeight:1.7,color:"#87938b"}}>Deliveries that move with people. A local network powered by everyday journeys.</div>
-    <div style={{margin:"14px 5px 4px",padding:13,background:"#f5f8f2",borderRadius:13}}><div style={{display:"flex",alignItems:"center",gap:7,fontSize:11,fontWeight:800}}><ShieldCheck size={15} color="#638b43"/> Built for trust</div><p style={{fontSize:10,lineHeight:1.6,color:"#849087",margin:"7px 0 0"}}>Collection codes, delivery confirmation and transparent courier earnings.</p></div>
-   </aside>
-   <section className="main">
-    <div className="hero"><div className="hero-copy"><div className="eyebrow">{role==="customer"?"YOUR NEIGHBOURHOOD, CONNECTED":"EARN ALONG YOUR WAY"}</div><h1>{role==="customer"?"Send something. Someone's nearby.":"A little detour. A little extra."}</h1><p>{role==="customer"?"QuickBox connects your delivery with nearby people who are available to collect and bring it to you.":"Turn everyday journeys into extra earnings. Go online when it suits you and choose deliveries that work for you."}</p></div><div className="hero-art"><div className="orbit"/><Bike size={74} strokeWidth={1.2}/></div></div>
-    <div className="statgrid">
-     <Stat label={role==="customer"?"Your requests":"Open offers"} value={role==="customer"?data.deliveries.length:openOffers.length} icon={<Package size={16}/>}/>
-     <Stat label={role==="customer"?"In progress":"Completed deliveries"} value={role==="customer"?active.length:completed.length} icon={<Route size={16}/>}/>
-     <Stat label={role==="customer"?"Delivered":"Your earnings"} value={role==="customer"?completed.length:money(data.totalEarned)} icon={<Euro size={16}/>}/>
+type Role = "customer" | "courier";
+type Status = "searching" | "accepted" | "collected" | "delivered" | "cancelled";
+type Delivery = {
+  id: string; customerUid: string; item: string; category: string;
+  pickupAddress: string; dropoffAddress: string; note: string;
+  priceMinor: number; courierFeeMinor: number; platformFeeMinor: number;
+  status: Status; courierUid: string | null; createdAt?: { toDate?: () => Date };
+};
+type Profile = { uid: string; displayName: string; email: string; role: Role };
+type CourierProfile = { approved: boolean; available: boolean; vehicleType?: string };
+const money = (minor: number) => new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(minor / 100);
+const statusLabel: Record<Status, string> = {
+  searching: "Finding a courier", accepted: "Courier assigned", collected: "On the way",
+  delivered: "Delivered", cancelled: "Cancelled",
+};
+
+export default function Home() {
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [courier, setCourier] = useState<CourierProfile | null>(null);
+  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
+  const [assigned, setAssigned] = useState<Delivery[]>([]);
+  const [authReady, setAuthReady] = useState(false);
+  const [profileReady, setProfileReady] = useState(false);
+  const [tab, setTab] = useState<"overview" | "deliveries" | "wallet">("overview");
+  const [authMode, setAuthMode] = useState<"login" | "register">("register");
+  const [role, setRole] = useState<Role>("customer");
+  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "" });
+  const [form, setForm] = useState({ item: "", category: "Parcel", pickup: "", dropoff: "", note: "", price: "5.50" });
+  const [busy, setBusy] = useState(false);
+  const [busyId, setBusyId] = useState("");
+  const [toast, setToast] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!auth) { setAuthReady(true); return; }
+    return onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      setProfileReady(!nextUser);
+      setProfile(null);
+      setCourier(null);
+      setDeliveries([]);
+      setAssigned([]);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!user || !db) return;
+    return onSnapshot(doc(db, "users", user.uid), (snap) => {
+      setProfile(snap.exists() ? snap.data() as Profile : null);
+      setProfileReady(true);
+    }, (reason) => { setError(reason.message); setProfileReady(true); });
+  }, [user]);
+
+  useEffect(() => {
+    if (!user || profile?.role !== "courier" || !db) { setCourier(null); return; }
+    return onSnapshot(doc(db, "couriers", user.uid), (snap) => {
+      setCourier(snap.exists() ? snap.data() as CourierProfile : null);
+    }, (reason) => setError(reason.message));
+  }, [user, profile?.role]);
+
+  useEffect(() => {
+    if (!user || !profile || !db) return;
+    if (profile.role === "customer") {
+      return onSnapshot(
+        query(collection(db, "deliveries"), where("customerUid", "==", user.uid), orderBy("createdAt", "desc")),
+        (snap) => setDeliveries(snap.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))),
+        (reason) => setError(reason.message),
+      );
+    }
+    if (!courier?.approved) { setDeliveries([]); setAssigned([]); return; }
+    const stopOpen = onSnapshot(
+      query(collection(db, "deliveries"), where("status", "==", "searching"), orderBy("createdAt", "desc")),
+      (snap) => setDeliveries(snap.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))),
+      (reason) => setError(reason.message),
+    );
+    const stopAssigned = onSnapshot(
+      query(collection(db, "deliveries"), where("courierUid", "==", user.uid), orderBy("createdAt", "desc")),
+      (snap) => setAssigned(snap.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))),
+      (reason) => setError(reason.message),
+    );
+    return () => { stopOpen(); stopAssigned(); };
+  }, [user, profile, courier?.approved]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const isCourier = profile?.role === "courier";
+  const active = deliveries.filter((item) => ["searching", "accepted", "collected"].includes(item.status));
+  const jobs = useMemo(() => [...assigned, ...deliveries].filter((item, index, all) => all.findIndex((x) => x.id === item.id) === index), [assigned, deliveries]);
+  const completed = jobs.filter((item) => item.status === "delivered");
+  const say = (message: string) => { setToast(message); setError(""); };
+
+  async function submitAuth(event: FormEvent) {
+    event.preventDefault();
+    if (!auth) return;
+    setBusy(true); setError("");
+    try {
+      if (authMode === "register") {
+        const credential = await createUserWithEmailAndPassword(auth, authForm.email.trim(), authForm.password);
+        await updateProfile(credential.user, { displayName: authForm.name.trim() });
+        if (!db) throw new Error("Firebase Firestore is not configured.");
+        await runTransaction(db, async (transaction) => {
+          transaction.set(doc(db, "users", credential.user.uid), {
+            uid: credential.user.uid, displayName: authForm.name.trim(),
+            email: credential.user.email ?? authForm.email.trim(), role,
+            createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+          });
+          if (role === "courier") {
+            transaction.set(doc(db, "couriers", credential.user.uid), {
+              uid: credential.user.uid, displayName: authForm.name.trim(),
+              available: false, approved: false, vehicleType: "bicycle",
+              location: null, geohash: null, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+            });
+          }
+        });
+        say(role === "courier" ? "Account created. Courier approval is required before accepting jobs." : "Your customer account is ready.");
+      } else {
+        await signInWithEmailAndPassword(auth, authForm.email.trim(), authForm.password);
+        say("Welcome back.");
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "We could not complete that request.");
+    } finally { setBusy(false); }
+  }
+
+  async function createRequest(event: FormEvent) {
+    event.preventDefault();
+    if (!user || !db) return;
+    if (!form.item.trim() || !form.pickup.trim() || !form.dropoff.trim()) {
+      setError("Add the item, collection address and delivery address."); return;
+    }
+    const priceMinor = Math.round(Number(form.price) * 100);
+    if (!Number.isFinite(priceMinor) || priceMinor < 200) { setError("The delivery price must be at least €2.00."); return; }
+    setBusy(true); setError("");
+    try {
+      const platformFeeMinor = Math.round(priceMinor * 0.2);
+      await addDoc(collection(db, "deliveries"), {
+        customerUid: user.uid, item: form.item.trim(), category: form.category,
+        pickupAddress: form.pickup.trim(), dropoffAddress: form.dropoff.trim(), note: form.note.trim(),
+        priceMinor, courierFeeMinor: priceMinor - platformFeeMinor, platformFeeMinor,
+        status: "searching", courierUid: null, pickupPoint: null, dropoffPoint: null,
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      setForm({ item: "", category: "Parcel", pickup: "", dropoff: "", note: "", price: "5.50" });
+      setTab("deliveries"); say("Delivery request published.");
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not create the request."); }
+    finally { setBusy(false); }
+  }
+
+  async function accept(item: Delivery) {
+    if (!user || !db) return;
+    setBusyId(item.id); setError("");
+    try {
+      await runTransaction(db, async (transaction) => {
+        const reference = doc(db, "deliveries", item.id);
+        const current = await transaction.get(reference);
+        if (!current.exists() || current.data().status !== "searching" || current.data().courierUid) {
+          throw new Error("This delivery has already been accepted.");
+        }
+        transaction.update(reference, { courierUid: user.uid, status: "accepted", updatedAt: serverTimestamp() });
+      });
+      say("Delivery accepted. The customer will see the assignment live.");
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not accept this delivery."); }
+    finally { setBusyId(""); }
+  }
+
+  async function advance(item: Delivery, status: "collected" | "delivered") {
+    if (!db) return;
+    setBusyId(item.id); setError("");
+    try {
+      await updateDoc(doc(db, "deliveries", item.id), { status, updatedAt: serverTimestamp() });
+      say(status === "collected" ? "Collection confirmed." : "Delivery marked complete.");
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not update the delivery."); }
+    finally { setBusyId(""); }
+  }
+
+  async function toggleAvailability() {
+    if (!user || !db || !courier?.approved) return;
+    try {
+      await updateDoc(doc(db, "couriers", user.uid), { available: !courier.available, updatedAt: serverTimestamp() });
+      say(courier.available ? "You are now offline." : "You are now available.");
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not update availability."); }
+  }
+
+  async function updateLocation() {
+    if (!user || !db || !courier?.approved || !navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(async (position) => {
+      try {
+        await updateDoc(doc(db!, "couriers", user.uid), {
+          location: new GeoPoint(position.coords.latitude, position.coords.longitude),
+          updatedAt: serverTimestamp(),
+        });
+        say("Your current location has been updated.");
+      } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not update location."); }
+    }, () => setError("Location permission was not granted."), { enableHighAccuracy: true, timeout: 12000 });
+  }
+
+  async function cancel(item: Delivery) {
+    if (!db) return;
+    try { await deleteDoc(doc(db, "deliveries", item.id)); say("Request cancelled."); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Could not cancel this request."); }
+  }
+
+  if (!firebaseConfigured || !auth || !db) {
+    return <main className="shell"><div className="brand"><span className="brandmark"><Box size={21}/></span>quickbox</div><section className="panel" style={{ maxWidth: 680, margin: "70px auto" }}><div className="paneltitle">Connect QuickBox to Firebase</div><p className="muted small" style={{ lineHeight: 1.8 }}>{getFirebaseSetupMessage()}</p><p className="small muted">Create a Firebase project, enable Email/Password Authentication and Cloud Firestore, then add the six values to your deployment environment. The app will show its sign-in screen once configured.</p></section></main>;
+  }
+
+  if (!authReady || (user && !profileReady)) return <main className="shell"><div className="brand"><span className="brandmark"><Box size={21}/></span>quickbox</div><p className="muted">Loading your secure workspace…</p></main>;
+
+  if (!user || !profile) {
+    return <main className="shell auth-shell">
+      <header className="topbar"><div className="brand"><span className="brandmark"><Box size={21}/></span>quickbox <span className="pill">LOCAL DELIVERY NETWORK</span></div><span className="pill">FIREBASE CONNECTED</span></header>
+      <section className="auth-card panel">
+        <div className="eyebrow">DELIVERIES THAT MOVE WITH PEOPLE</div>
+        <h1 className="auth-title">{authMode === "register" ? "Join your local delivery network." : "Welcome back."}</h1>
+        <p className="muted small">Create an account to send items or earn by delivering along your everyday route.</p>
+        <div className="roles" style={{ display: "inline-flex", margin: "16px 0" }}>
+          <button className={authMode === "register" ? "active" : ""} onClick={() => setAuthMode("register")}>Create account</button>
+          <button className={authMode === "login" ? "active" : ""} onClick={() => setAuthMode("login")}>Sign in</button>
+        </div>
+        <form className="formgrid" onSubmit={submitAuth}>
+          {authMode === "register" && <div className="field full"><label>YOUR NAME</label><input className="control" required autoComplete="name" value={authForm.name} onChange={(event) => setAuthForm({ ...authForm, name: event.target.value })} placeholder="Full name"/></div>}
+          {authMode === "register" && <div className="field full"><label>ACCOUNT TYPE</label><select className="control" value={role} onChange={(event) => setRole(event.target.value as Role)}><option value="customer">Customer — I need deliveries</option><option value="courier">Courier — I want to earn</option></select></div>}
+          <div className="field full"><label>EMAIL ADDRESS</label><input className="control" type="email" required autoComplete="email" value={authForm.email} onChange={(event) => setAuthForm({ ...authForm, email: event.target.value })} placeholder="you@example.com"/></div>
+          <div className="field full"><label>PASSWORD</label><input className="control" type="password" required minLength={8} autoComplete={authMode === "register" ? "new-password" : "current-password"} value={authForm.password} onChange={(event) => setAuthForm({ ...authForm, password: event.target.value })} placeholder="At least 8 characters"/></div>
+          {error && <div className="notice full" role="alert">{error}</div>}
+          <div className="full"><button className="btn primary" type="submit" disabled={busy}>{busy ? "Please wait…" : authMode === "register" ? "Create my account" : "Sign in"} <ArrowRight size={15}/></button></div>
+        </form>
+        <p className="small muted" style={{ marginTop: 17 }}>Courier accounts start in review. Approval is required before going online or accepting delivery jobs.</p>
+      </section>
+    </main>;
+  }
+
+  const ownItems = isCourier ? jobs : deliveries;
+  return <main className="shell">
+    <header className="topbar">
+      <div className="brand"><span className="brandmark"><Box size={21}/></span>quickbox <span className="pill">LIVE MARKETPLACE</span></div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}><span className="pill">{isCourier ? "COURIER" : "CUSTOMER"}</span><button className="btn outline" onClick={() => signOut(auth)}><LogOut size={14}/> Sign out</button></div>
+    </header>
+    <div className="layout">
+      <aside className="sidebar">
+        <div className="side-label">Workspace</div>
+        <button className={"navbtn " + (tab === "overview" ? "active" : "")} onClick={() => setTab("overview")}><Compass size={17}/> Overview</button>
+        <button className={"navbtn " + (tab === "deliveries" ? "active" : "")} onClick={() => setTab("deliveries")}><Package size={17}/> {isCourier ? "Delivery offers" : "My requests"}</button>
+        <button className={"navbtn " + (tab === "wallet" ? "active" : "")} onClick={() => setTab("wallet")}><Wallet size={17}/> {isCourier ? "Earnings & wallet" : "Payments"}</button>
+        <div className="side-label" style={{ marginTop: 18 }}>Signed in as</div>
+        <div style={{ padding: "9px 12px", fontSize: 12, fontWeight: 700 }}>{profile.displayName || profile.email}</div>
+        <div style={{ margin: "14px 5px 4px", padding: 13, background: "#f5f8f2", borderRadius: 13 }}><div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11, fontWeight: 800 }}><ShieldCheck size={15} color="#638b43"/> Account security</div><p className="small muted" style={{ lineHeight: 1.6 }}>Your account and delivery records are protected by Firebase Authentication and Firestore rules.</p></div>
+      </aside>
+      <section className="main">
+        <div className="hero"><div className="hero-copy"><div className="eyebrow">{isCourier ? "EARN ALONG YOUR WAY" : "YOUR NEIGHBOURHOOD, CONNECTED"}</div><h1>{isCourier ? "A little detour. A little extra." : "Send something. Someone's nearby."}</h1><p>{isCourier ? "Choose delivery opportunities that fit your route. Your jobs and status update live." : "Post a delivery request and follow its progress from collection to arrival."}</p></div><div className="hero-art"><div className="orbit"/>{isCourier ? <Bike size={74} strokeWidth={1.2}/> : <Package size={74} strokeWidth={1.2}/>}</div></div>
+        <div className="statgrid">
+          <Stat label={isCourier ? "Open offers" : "Your requests"} value={isCourier ? deliveries.length : ownItems.length} icon={<Package size={16}/>}/>
+          <Stat label={isCourier ? "Completed jobs" : "In progress"} value={isCourier ? completed.length : active.length} icon={<Route size={16}/>}/>
+          <Stat label={isCourier ? "Courier status" : "Delivered"} value={isCourier ? (courier?.approved ? (courier.available ? "Online" : "Offline") : "In review") : ownItems.filter((item) => item.status === "delivered").length} icon={<CheckCircle2 size={16}/>}/>
+        </div>
+
+        {tab === "overview" && !isCourier && <section className="panel">
+          <div className="panelhead"><div><div className="paneltitle">Create a delivery</div><div className="small muted" style={{ marginTop: 4 }}>Tell us what needs moving and where it should go.</div></div><span className="tag">About 1 minute</span></div>
+          <form className="formgrid" onSubmit={createRequest}>
+            <Field label="WHAT ARE YOU SENDING?"><input className="control" required placeholder="e.g. Small parcel, documents, groceries" value={form.item} onChange={(event) => setForm({ ...form, item: event.target.value })}/></Field>
+            <Field label="DELIVERY TYPE"><select className="control" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}><option>Parcel</option><option>Documents</option><option>Shopping</option><option>Other small item</option></select></Field>
+            <Field label="COLLECTION ADDRESS"><input className="control" required placeholder="Where is the item now?" value={form.pickup} onChange={(event) => setForm({ ...form, pickup: event.target.value })}/></Field>
+            <Field label="DELIVERY ADDRESS"><input className="control" required placeholder="Where should it go?" value={form.dropoff} onChange={(event) => setForm({ ...form, dropoff: event.target.value })}/></Field>
+            <Field label="NOTE FOR COURIER (OPTIONAL)"><input className="control" placeholder="Size, access instructions, handling…" value={form.note} onChange={(event) => setForm({ ...form, note: event.target.value })}/></Field>
+            <Field label="DELIVERY PRICE (€)"><input className="control" type="number" min="2" step=".5" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })}/></Field>
+            <div className="full" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}><div className="small muted">Courier share: 80% · QuickBox fee: 20%. Prices are illustrative until checkout is connected.</div><button className="btn primary" type="submit" disabled={busy}><Plus size={15}/> Publish request <ArrowRight size={15}/></button></div>
+          </form>
+        </section>}
+
+        {tab === "overview" && isCourier && <section className="panel">
+          <div className="panelhead"><div><div className="paneltitle">Your courier status</div><div className="small muted" style={{ marginTop: 4 }}>Your account must be approved before you can go online.</div></div><span className={"tag " + (courier?.approved ? "" : "orange")}>{courier?.approved ? (courier.available ? "Available" : "Offline") : "Approval pending"}</span></div>
+          {!courier?.approved ? <div className="notice">Your courier profile has been created and is awaiting review. You cannot receive or accept jobs until QuickBox approves your account.</div> : <><div className="availability"><div><div style={{ fontSize: 13, fontWeight: 800 }}>{courier.available ? "You are visible to customers" : "You are currently offline"}</div><div className="small muted" style={{ marginTop: 4 }}>Go online when you are ready to accept deliveries.</div></div><button className={"switch " + (courier.available ? "on" : "")} onClick={toggleAvailability} aria-label="Toggle availability"><span/></button></div><div style={{ marginTop: 13 }}><button className="btn outline" onClick={updateLocation}><LocateFixed size={14}/> Update my location</button></div></>}
+        </section>}
+
+        {(tab === "overview" || tab === "deliveries") && <section className="panel">
+          <div className="panelhead"><div><div className="paneltitle">{isCourier ? (tab === "overview" ? "Your active deliveries" : "Delivery opportunities") : (tab === "overview" ? "Recent delivery activity" : "Your delivery requests")}</div><div className="small muted" style={{ marginTop: 4 }}>Updates arrive automatically from Firestore.</div></div>{tab === "overview" && <button className="btn ghost" onClick={() => setTab("deliveries")}>View all <ArrowRight size={13}/></button>}</div>
+          {isCourier && !courier?.approved ? <Empty title="Courier approval required" text="Once approved, nearby delivery requests will appear here."/> : (tab === "deliveries" && isCourier ? deliveries : ownItems).length === 0 ? <Empty title="Nothing here yet" text={isCourier ? "New customer requests will appear when you are approved and online." : "Create your first delivery request above."}/> :
+            (tab === "deliveries" && isCourier ? deliveries : ownItems).map((item) => <div key={item.id} style={{ padding: "12px 0", borderBottom: "1px solid #edf1ed" }}>
+              <DeliveryRow item={item}/>
+              {isCourier && item.status === "searching" && <button className="btn primary" style={{ marginTop: 9 }} disabled={!courier?.approved || !courier.available || busyId === item.id} onClick={() => accept(item)}>{busyId === item.id ? "Accepting…" : "Accept delivery"} <ArrowRight size={13}/></button>}
+              {isCourier && item.courierUid === user.uid && item.status === "accepted" && <button className="btn primary" style={{ marginTop: 9 }} disabled={busyId === item.id} onClick={() => advance(item, "collected")}>Confirm collection <CheckCircle2 size={14}/></button>}
+              {isCourier && item.courierUid === user.uid && item.status === "collected" && <button className="btn dark" style={{ marginTop: 9 }} disabled={busyId === item.id} onClick={() => advance(item, "delivered")}>Confirm delivery <CheckCircle2 size={14}/></button>}
+              {!isCourier && item.status === "searching" && <button className="btn outline" style={{ marginTop: 9 }} onClick={() => cancel(item)}>Cancel request</button>}
+            </div>)}
+        </section>}
+
+        {tab === "wallet" && <section className="panel"><div className="panelhead"><div><div className="paneltitle">{isCourier ? "Earnings & wallet" : "Payments"}</div><div className="small muted" style={{ marginTop: 4 }}>Financial records will be shown here.</div></div><Wallet size={20}/></div><div className="notice">Real payments, courier balances and withdrawals are not enabled yet. The next backend stage will add trusted Cloud Functions and a marketplace payment provider. No real money is collected or paid out at this stage.</div></section>}
+
+        {error && <div className="notice" role="alert" style={{ marginTop: 12, borderColor: "#efc6c1", color: "#8b3c32" }}>{error}</div>}
+        <div className="notice" style={{ marginTop: 15, display: "flex", gap: 9, alignItems: "flex-start" }}><ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }}/><span><strong>Live account workspace.</strong> Authentication and delivery records use Firebase. Courier dispatch notifications, live geospatial matching, handover codes, payment collection and payouts are still being built.</span></div>
+      </section>
     </div>
-    {tab==="overview"&&role==="customer"&&<section className="panel"><div className="panelhead"><div><div className="paneltitle">Create a delivery</div><div className="small muted" style={{marginTop:4}}>Tell us what needs moving and where it should go.</div></div><span className="tag">About 1 minute</span></div>
-     <form className="formgrid" onSubmit={create}>
-      <Field label="WHAT ARE YOU SENDING?"><input className="control" placeholder="e.g. Small parcel, documents, groceries" value={form.item} onChange={e=>setForm({...form,item:e.target.value})}/></Field>
-      <Field label="DELIVERY TYPE"><select className="control" value={form.category} onChange={e=>setForm({...form,category:e.target.value})}><option>Parcel</option><option>Documents</option><option>Shopping</option><option>Other small item</option></select></Field>
-      <Field label="COLLECTION ADDRESS"><input className="control" placeholder="Where is the item now?" value={form.from} onChange={e=>setForm({...form,from:e.target.value})}/></Field>
-      <Field label="DELIVERY ADDRESS"><input className="control" placeholder="Where should it go?" value={form.to} onChange={e=>setForm({...form,to:e.target.value})}/></Field>
-      <Field label="NOTE FOR COURIER (OPTIONAL)"><input className="control" placeholder="Size, access instructions, handling..." value={form.note} onChange={e=>setForm({...form,note:e.target.value})}/></Field>
-      <Field label="DELIVERY PRICE (€)"><input className="control" type="number" min="2" step=".5" value={form.fee} onChange={e=>setForm({...form,fee:e.target.value})}/></Field>
-      <div className="full" style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}><div className="small muted">Courier receives approximately 80% · platform retains 20% (demo).</div><button className="btn primary" type="submit"><Plus size={15}/> Find a courier <ArrowRight size={15}/></button></div>
-     </form>
-    </section>}
-    {tab==="overview"&&role==="courier"&&<><section className="panel"><div className="panelhead"><div><div className="paneltitle">Your courier status</div><div className="small muted" style={{marginTop:4}}>Go available when you are ready to accept a delivery.</div></div><span className={"tag "+(data.available?"":"gray")}>{data.available?"● Available":"○ Offline"}</span></div>
-      <div className="availability"><div><div style={{fontSize:13,fontWeight:800}}>{data.available?"You're visible for nearby requests":"You're currently offline"}</div><div className="small muted" style={{marginTop:4}}>{data.available?"New matching requests will appear below.":"Switch on availability whenever it suits you."}</div></div><button className={"switch "+(data.available?"on":"")} onClick={availability} aria-label="Toggle availability"><span/></button></div>
-      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginTop:13,gap:10,flexWrap:"wrap"}}><div className="small muted" style={{display:"flex",alignItems:"center",gap:6}}><LocateFixed size={14}/>{data.location}</div><button className="btn outline" onClick={locate} disabled={locating}><MapPin size={14}/>{locating?"Locating...":"Update my location"}</button></div>
-     </section><section className="panel"><div className="panelhead"><div><div className="paneltitle">Delivery opportunities</div><div className="small muted" style={{marginTop:4}}>Choose only requests that suit you.</div></div><button className="btn ghost" onClick={samples}><Sparkles size={14}/> Load demo offers</button></div>
-      {!data.available&&<div className="notice" style={{marginBottom:12}}>Switch availability on to start receiving offers. You can explore sample requests in demo mode.</div>}
-      {openOffers.length===0?<Empty title="No open deliveries right now" text="New requests will appear here when customers post them."/>:openOffers.map(d=><div className="job" key={d.id}><div className="jobicon"><Package size={19}/></div><div className="jobmain"><div className="jobtitle">{d.item}</div><div className="jobroute">{d.from} → {d.to}</div><div style={{marginTop:7}}><span className="tag">{d.category}</span></div></div><div style={{textAlign:"right"}}><div className="jobprice">{money(d.courierFee)}</div><button className="btn primary" style={{marginTop:7,padding:"8px 11px"}} onClick={()=>accept(d)} disabled={!data.available}>Accept <ChevronRight size={13}/></button></div></div>)}
-     </section></>}
-    {tab==="overview"&&<section className="panel"><div className="panelhead"><div><div className="paneltitle">{role==="customer"?"Recent delivery activity":"Your active deliveries"}</div><div className="small muted" style={{marginTop:4}}>Stay up to date with every handover.</div></div><button className="btn ghost" onClick={()=>setTab("deliveries")}>View all <ArrowRight size={13}/></button></div>
-     {(role==="customer"?data.deliveries:myJobs).slice(0,3).length===0?<Empty title="Nothing here yet" text={role==="customer"?"Create your first delivery request above.":"Accept an offer to see it here."}/>: (role==="customer"?data.deliveries:myJobs).slice(0,3).map(d=><DeliveryRow key={d.id} d={d}/>)}
-    </section>}
-    {tab==="deliveries"&&<section className="panel"><div className="panelhead"><div><div className="paneltitle">{role==="customer"?"Your delivery requests":"Delivery offers"}</div><div className="small muted" style={{marginTop:4}}>{role==="customer"?"Track every request from collection to completion.":"Accept, collect and complete deliveries at your own pace."}</div></div>{role==="courier"&&<button className="btn ghost" onClick={samples}><Sparkles size={14}/> Demo offers</button>}</div>
-     {visible.length===0?<Empty title="No deliveries to show" text="Create a request or load demo offers to explore the flow."/>:visible.map(d=><div key={d.id} style={{padding:"12px 0",borderBottom:"1px solid #edf1ed"}}><DeliveryRow d={d}/>
-      {role==="courier"&&d.status==="searching"&&<button className="btn primary" style={{marginTop:9}} onClick={()=>accept(d)} disabled={!data.available}>Accept delivery <ArrowRight size={13}/></button>}
-      {role==="courier"&&d.courier==="You"&&<div style={{display:"flex",gap:8,marginTop:10,flexWrap:"wrap"}}>{d.status==="accepted"&&<button className="btn primary" onClick={()=>collect(d)}><Check size={14}/> Confirm collection · {d.pickupCode}</button>}{d.status==="collected"&&<button className="btn dark" onClick={()=>finish(d)}><CheckCircle2 size={14}/> Confirm delivery · {d.dropCode}</button>}{d.status==="delivered"&&<span className="tag">Earnings added · {money(d.courierFee)}</span>}</div>}
-     </div>)}
-    </section>}
-    {tab==="wallet"&&<section className="panel"><div className="panelhead"><div><div className="paneltitle">{role==="courier"?"Your earnings":"Payment history"}</div><div className="small muted" style={{marginTop:4}}>A clear record of completed deliveries and payouts.</div></div><Wallet size={20}/></div>
-     {role==="courier"?<><div className="walletcard"><div className="small" style={{color:"#668052",fontWeight:800}}>AVAILABLE DEMO BALANCE</div><div className="walletamount">{money(data.balance)}</div><div className="small muted">Total earned: {money(data.totalEarned)}</div></div><div style={{display:"flex",gap:9,marginTop:15,flexWrap:"wrap"}}><input className="control" style={{maxWidth:180}} type="number" min=".01" step=".01" placeholder="Amount (€)" value={amount} onChange={e=>setAmount(e.target.value)}/><button className="btn dark" onClick={withdraw} disabled={data.balance<=0}><ArrowUpRight size={15}/> Request withdrawal</button></div><div className="notice" style={{marginTop:13}}>Demo wallet only. Real identity checks, regulated marketplace payouts and instant bank withdrawals require a connected payment provider and verified courier onboarding.</div><h3 className="paneltitle" style={{marginTop:22}}>Payout history</h3>{data.payouts.length===0?<p className="small muted">No withdrawals yet.</p>:data.payouts.map(p=><div className="job" key={p.id}><div className="jobicon"><ArrowUpRight size={17}/></div><div className="jobmain"><div className="jobtitle">Withdrawal request</div><div className="jobroute">{new Date(p.createdAt).toLocaleString()}</div></div><div style={{textAlign:"right"}}><div className="jobprice">{money(p.amount)}</div><span className="tag orange">Demo · processing</span></div></div>)}</>:<Empty title="No customer payments yet" text="Checkout will be enabled when a marketplace payment provider is connected."/>}
-    </section>}
-    <div className="notice" style={{marginTop:15,display:"flex",gap:9,alignItems:"flex-start"}}><ShieldCheck size={16} style={{flexShrink:0,marginTop:1}}/><span><strong>Prototype notice:</strong> Interactive local demo. Data is stored in this browser only; it is not a live multi-user service. Real GPS dispatch, identity verification, secure payments, payouts, notifications and production storage require backend integrations and operational setup.</span></div>
-   </section>
-  </div>
-  {toast&&<div className="toast">{toast}</div>}
- </main>
+    {toast && <div className="toast">{toast}</div>}
+  </main>;
 }
-function Stat({label,value,icon}:{label:string;value:string|number;icon:ReactNode}){return <div className="statcard"><div className="stat-top"><span>{label}</span>{icon}</div><div className="stat-value">{value}</div><div className="small muted">Across this demo workspace</div></div>}
-function Field({label,children}:{label:string;children:ReactNode}){return <div className="field"><label>{label}</label>{children}</div>}
-function Empty({title,text}:{title:string;text:string}){return <div className="empty"><div className="emptyicon"><Package size={22}/></div><div style={{fontWeight:800,fontSize:13,color:"#55645a"}}>{title}</div><div className="small" style={{marginTop:5}}>{text}</div></div>}
-function DeliveryRow({d}:{d:Delivery}){const Icon=d.category==="Shopping"?ShoppingBag:d.category==="Documents"?Send:Package;return <div className="job"><div className="jobicon"><Icon size={18}/></div><div className="jobmain"><div className="jobtitle">{d.item}</div><div className="jobroute">{d.from} → {d.to}</div><div style={{marginTop:6}}><span className={"tag "+(d.status==="delivered"?"":"gray")}>{statusText[d.status]}</span></div></div><div style={{textAlign:"right"}}><div className="jobprice">{money(d.fee)}</div><div className="jobroute">QB-{idShort(d.id)}</div></div></div>}
+
+function Stat({ label, value, icon }: { label: string; value: string | number; icon: React.ReactNode }) {
+  return <div className="statcard"><div className="stat-top"><span>{label}</span>{icon}</div><div className="stat-value">{value}</div></div>;
+}
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div className="field"><label>{label}</label>{children}</div>;
+}
+function Empty({ title, text }: { title: string; text: string }) {
+  return <div className="empty"><div className="emptyicon"><Package size={22}/></div><div style={{ fontWeight: 800, fontSize: 13, color: "#55645a" }}>{title}</div><div className="small" style={{ marginTop: 5 }}>{text}</div></div>;
+}
+function DeliveryRow({ item }: { item: Delivery }) {
+  return <div className="job"><div className="jobicon"><Package size={18}/></div><div className="jobmain"><div className="jobtitle">{item.item}</div><div className="jobroute">{item.pickupAddress} → {item.dropoffAddress}</div><div style={{ marginTop: 6 }}><span className={"tag " + (item.status === "delivered" ? "" : "gray")}>{statusLabel[item.status]}</span></div></div><div style={{ textAlign: "right" }}><div className="jobprice">{money(item.priceMinor)}</div><div className="jobroute">QB-{item.id.slice(-6).toUpperCase()}</div></div></div>;
+}
