@@ -2,6 +2,7 @@ import { initializeApp } from "firebase-admin/app";
 import { FieldValue, GeoPoint, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { logger } from "firebase-functions";
+import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 initializeApp();
 const db = getFirestore();
@@ -97,4 +98,27 @@ export const closeOffersAfterAssignment = onDocumentUpdated("deliveries/{deliver
     });
   }
   await batch.commit();
+});
+
+
+export const approveCourier = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
+  if (request.auth.token.admin !== true) {
+    throw new HttpsError("permission-denied", "QuickBox administrator access is required.");
+  }
+  const uid = typeof request.data?.uid === "string" ? request.data.uid.trim() : "";
+  if (!uid || uid.length > 128) throw new HttpsError("invalid-argument", "A valid courier user ID is required.");
+
+  const courierRef = db.collection("couriers").doc(uid);
+  const courierSnapshot = await courierRef.get();
+  if (!courierSnapshot.exists) throw new HttpsError("not-found", "Courier profile not found.");
+
+  await courierRef.update({
+    approved: true,
+    available: false,
+    reviewedBy: request.auth.uid,
+    reviewedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  return { uid, approved: true };
 });

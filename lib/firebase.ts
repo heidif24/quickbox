@@ -1,6 +1,7 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
 import { getFirestore } from "firebase/firestore";
+import { getFunctions } from "firebase/functions";
 
 const requiredEnv = ["NEXT_PUBLIC_FIREBASE_API_KEY","NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN","NEXT_PUBLIC_FIREBASE_PROJECT_ID","NEXT_PUBLIC_FIREBASE_APP_ID"] as const;
 const missingEnv = requiredEnv.filter((key) => !process.env[key]);
@@ -16,6 +17,7 @@ const firebaseConfig = {
 const app = firebaseConfigured ? (getApps().length ? getApp() : initializeApp(firebaseConfig)) : null;
 export const auth = app ? getAuth(app) : null;
 export const db = app ? getFirestore(app) : null;
+export const functions = app ? getFunctions(app) : null;
 export function getFirebaseSetupMessage() {
   return missingEnv.length ? "Firebase is not configured yet. Add these environment variables: " + missingEnv.join(", ") + "." : "";
 }
