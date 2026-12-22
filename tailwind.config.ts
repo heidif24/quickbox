@@ -1,1 +1,3 @@
-import type {Config} from "tailwindcss"; export default {content:["./src/**/*.{js,ts,jsx,tsx,mdx}"],theme:{extend:{colors:{ink:"#090b0d",panel:"#111719",mint:"#b7f36b"}}},plugins:[]} satisfies Config;
+import type { Config } from "tailwindcss";
+const config: Config = { content: ["./app/**/*.{js,ts,jsx,tsx,mdx}"], theme: { extend: {} }, plugins: [] };
+export default config;

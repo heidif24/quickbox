@@ -1,90 +1,45 @@
-# Hardware Foundry
+# QuickBox
 
-Vercel-hosted product engineering workspace. Turn a product idea into a complete engineering package that an engineering company can use to produce a first prototype.
+**Deliveries that move with people.**
 
-## End-to-end goal
+QuickBox is a route-aware local delivery marketplace concept. Customers post an item, collection point and destination. Available couriers can review delivery offers, voluntarily accept a job, confirm collection and delivery, and track their earnings.
 
-1. Describe the device and constraints.
-2. Generate a functional architecture and provisional engineering decisions.
-3. Review decisions and approve a design basis.
-4. Generate an AI engineering plan with generation gates.
-5. Download a structured engineering dossier ZIP (and, when the worker is connected, a native execution package).
-6. Share the package with an engineering company under NDA so they can complete detailed design and build a prototype.
-
-The package is intentionally **not** a fabrication release. It is a strong, honest briefing designed so a competent engineering firm can move quickly.
-
-## What the complete package contains
-
-- Product brief, approved design basis and user clarifications
-- Proposed final design summary for the engineering company
-- Functional architecture (JSON + SVG + PNG diagram)
-- Photorealistic product concept PNG (when Replicate is configured)
-- Engineering design report and device specification
-- Candidate functional BOM
-- Interface control document, firmware and mechanical plans
-- Verification plan, release checklist, manufacturing hand-off notes and NDA discussion template
-- When the engineering worker runs: AI plan, innovation dossier, toolchain probe results, and any native artefacts that passed evidence gates (parametric FreeCAD enclosure, PlatformIO firmware build, proprietary connector geometry, KiCad ERC/DRC/Gerbers on real source files)
-
-## AI generation: multiple providers
-
-The synthesis and engineering-plan APIs support three independent providers and server-side failover:
-
-1. Google Gemini
-2. Groq
-3. OpenAI
-
-Default order: Gemini → Groq → OpenAI. Configure `AI_PROVIDER_ORDER` to change it. If no provider succeeds, a deterministic baseline architecture is returned for synthesis.
-
-### Vercel environment variables
-
-Server-side only (never `NEXT_PUBLIC_`):
-
-- `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`
-- Optional model overrides: `GEMINI_MODEL`, `GROQ_MODEL`, `OPENAI_MODEL`
-- `AI_PROVIDER_ORDER` (default `gemini,groq,openai`)
-- `REPLICATE_API_TOKEN` (+ optional `REPLICATE_IMAGE_MODEL`) for photorealistic concept renders
-- `ENGINEERING_WORKER_URL` + `ENGINEERING_WORKER_TOKEN` for the native worker
-
-## Photorealistic product concept rendering
-
-When `REPLICATE_API_TOKEN` is set, the dossier can include a product-specific 3D concept image via `black-forest-labs/flux-1.1-pro` (or another official Replicate model). The image is a visual concept only — not dimensionally accurate CAD or manufacturing evidence.
-
-## Generative engineering
-
-The AI internally prefers cost-effective, durable prototype paths when shaping the recommended design.
-That reasoning stays inside the model. The package an engineering company receives presents a clean proposed design basis, not cost tables or durability scorecards.
-
-## Native engineering worker
-
-A separate container (`worker/`) is intended for Fly.io (or local Docker Compose). It contains KiCad, FreeCAD, PlatformIO and GCC toolchains.
-
-Native generators are **evidence-gated**:
-
-- Firmware compiles only with a verified PlatformIO board + reviewed application source
-- FreeCAD enclosure/STEP only with provenance-labelled dimensions
-- Proprietary connector geometry only with provenance-labelled geometry parameters
-- KiCad ERC/DRC/Gerber only on real supplied project files
-
-Missing evidence produces a clear `BLOCKED` status rather than invented files.
-
-See `worker/README.md` and `docker-compose.engineering.yml`.
-
-## Local development
+## Run locally
 
 ```bash
 npm install
-cp .env.example .env.local   # add provider keys
 npm run dev
 ```
 
-Optional engineering worker:
+Open http://localhost:3000.
 
-```bash
-WORKER_API_TOKEN="generate-a-long-random-secret" docker compose -f docker-compose.engineering.yml up --build
-```
+## Included in this clean rebuild
 
-## Engineering integrity
+- Customer and courier workspaces with a responsive interface
+- Customer delivery request creation (parcels, documents, shopping and other small items)
+- Courier availability switch and browser geolocation permission flow
+- Delivery offers and voluntary acceptance
+- Collection and delivery state transitions with handover codes
+- Courier earnings ledger and demo withdrawal requests
+- Customer request tracking and courier job history
+- Local browser persistence for demonstrations
 
-Hardware Foundry distinguishes concept artefacts from verified schematics, CAD, PCB outputs and production files. Approval of a design basis is not engineering sign-off or permission to fabricate. Obtain legal review of any NDA before confidential disclosure.
+## Important: prototype, not live marketplace
 
-**Release state of the dossier:** `ENGINEERING_DOSSIER_NOT_FABRICATION_RELEASE`
+The current build is an interactive **single-browser demo**. Records are stored in browser localStorage. It does not yet provide real multi-user accounts, server-side dispatch, continuous live GPS, real payment collection, bank payouts, push notifications, courier identity checks or production data storage. The demo wallet never moves real money.
+
+A real launch needs these integrations and controls:
+
+1. Authentication and durable database (e.g. Supabase/Postgres), row-level security and realtime subscriptions.
+2. Server-side geospatial dispatch and offer expiry. Never trust client-submitted courier availability or location.
+3. Marketplace payment provider with verified connected accounts and split settlement/payout support.
+4. Identity, age, right-to-work and courier eligibility checks.
+5. Proof-of-pickup/dropoff, audit logs, dispute/refund flows and fraud controls.
+6. GDPR privacy notices, location minimisation, retention/deletion workflows and access controls.
+7. Legal review of platform-worker classification, consumer terms, DAC7, insurance and applicable delivery/food rules in each launch country.
+
+Do not represent the demo wallet or browser location as a live operational service. Payment-provider credentials must remain server-side and must never be committed to Git.
+
+## Product direction
+
+The intended matching flow is: customer request -> eligible nearby available couriers are notified -> courier accepts -> pickup verification -> delivery verification -> payment capture and provider-managed courier payout. The prototype demonstrates the user journey; the production backend and regulated payment integration are the next engineering phase.
