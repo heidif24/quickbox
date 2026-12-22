@@ -87,18 +87,18 @@ export default function Home() {
       );
     }
     if (!courier?.approved) { setDeliveries([]); setAssigned([]); return; }
-    const stopOpen = onSnapshot(
+    const stopOpen = courier?.available ? onSnapshot(
       query(collection(db, "deliveries"), where("status", "==", "searching"), orderBy("createdAt", "desc")),
       (snap) => setDeliveries(snap.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))),
       (reason) => setError(reason.message),
-    );
+    ) : null;
     const stopAssigned = onSnapshot(
       query(collection(db, "deliveries"), where("courierUid", "==", user.uid), orderBy("createdAt", "desc")),
       (snap) => setAssigned(snap.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))),
       (reason) => setError(reason.message),
     );
-    return () => { stopOpen(); stopAssigned(); };
-  }, [user, profile, courier?.approved]);
+    return () => { stopOpen?.(); stopAssigned(); };
+  }, [user, profile, courier?.approved, courier?.available]);
 
   useEffect(() => {
     if (!toast) return;
@@ -299,7 +299,7 @@ export default function Home() {
           <div className="panelhead"><div><div className="paneltitle">{isCourier ? (tab === "overview" ? "Your active deliveries" : "Delivery opportunities") : (tab === "overview" ? "Recent delivery activity" : "Your delivery requests")}</div><div className="small muted" style={{ marginTop: 4 }}>Updates arrive automatically from Firestore.</div></div>{tab === "overview" && <button className="btn ghost" onClick={() => setTab("deliveries")}>View all <ArrowRight size={13}/></button>}</div>
           {isCourier && !courier?.approved ? <Empty title="Courier approval required" text="Once approved, nearby delivery requests will appear here."/> : (tab === "deliveries" && isCourier ? deliveries : ownItems).length === 0 ? <Empty title="Nothing here yet" text={isCourier ? "New customer requests will appear when you are approved and online." : "Create your first delivery request above."}/> :
             (tab === "deliveries" && isCourier ? deliveries : ownItems).map((item) => <div key={item.id} style={{ padding: "12px 0", borderBottom: "1px solid #edf1ed" }}>
-              <DeliveryRow item={item}/>
+              <DeliveryRow item={item} isCourier={isCourier}/>
               {isCourier && item.status === "searching" && <button className="btn primary" style={{ marginTop: 9 }} disabled={!courier?.approved || !courier.available || busyId === item.id} onClick={() => accept(item)}>{busyId === item.id ? "Accepting…" : "Accept delivery"} <ArrowRight size={13}/></button>}
               {isCourier && item.courierUid === user.uid && item.status === "accepted" && <button className="btn primary" style={{ marginTop: 9 }} disabled={busyId === item.id} onClick={() => advance(item, "collected")}>Confirm collection <CheckCircle2 size={14}/></button>}
               {isCourier && item.courierUid === user.uid && item.status === "collected" && <button className="btn dark" style={{ marginTop: 9 }} disabled={busyId === item.id} onClick={() => advance(item, "delivered")}>Confirm delivery <CheckCircle2 size={14}/></button>}
@@ -326,6 +326,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function Empty({ title, text }: { title: string; text: string }) {
   return <div className="empty"><div className="emptyicon"><Package size={22}/></div><div style={{ fontWeight: 800, fontSize: 13, color: "#55645a" }}>{title}</div><div className="small" style={{ marginTop: 5 }}>{text}</div></div>;
 }
-function DeliveryRow({ item }: { item: Delivery }) {
-  return <div className="job"><div className="jobicon"><Package size={18}/></div><div className="jobmain"><div className="jobtitle">{item.item}</div><div className="jobroute">{item.pickupAddress} → {item.dropoffAddress}</div><div style={{ marginTop: 6 }}><span className={"tag " + (item.status === "delivered" ? "" : "gray")}>{statusLabel[item.status]}</span></div></div><div style={{ textAlign: "right" }}><div className="jobprice">{money(item.priceMinor)}</div><div className="jobroute">QB-{item.id.slice(-6).toUpperCase()}</div></div></div>;
+function DeliveryRow({ item, isCourier }: { item: Delivery; isCourier: boolean }) {
+  const displayPrice = isCourier ? item.courierFeeMinor : item.priceMinor;
+  return <div className="job"><div className="jobicon"><Package size={18}/></div><div className="jobmain"><div className="jobtitle">{item.item}</div><div className="jobroute">{item.pickupAddress} → {item.dropoffAddress}</div><div style={{ marginTop: 6 }}><span className={"tag " + (item.status === "delivered" ? "" : "gray")}>{statusLabel[item.status]}</span></div></div><div style={{ textAlign: "right" }}><div className="jobprice">{money(displayPrice)}</div><div className="jobroute">QB-{item.id.slice(-6).toUpperCase()}</div></div></div>;
 }

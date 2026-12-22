@@ -8,6 +8,10 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/couriers/$(uid))
         && get(/databases/$(database)/documents/couriers/$(uid)).data.approved == true;
     }
+    function courierAvailable(uid) {
+      return courierApproved(uid)
+        && get(/databases/$(database)/documents/couriers/$(uid)).data.available == true;
+    }
     match /users/{uid} {
       allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid)
@@ -42,14 +46,14 @@ service cloud.firestore {
       allow read: if signedIn() && (
         resource.data.customerUid == request.auth.uid
         || resource.data.courierUid == request.auth.uid
-        || (resource.data.status == 'searching' && courierApproved(request.auth.uid))
+        || (resource.data.status == 'searching' && courierAvailable(request.auth.uid))
       );
       allow update: if signedIn() && (
         (resource.data.customerUid == request.auth.uid && resource.data.status == 'searching'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['item','category','pickupAddress','dropoffAddress','note','updatedAt']))
         ||
         (resource.data.status == 'searching' && resource.data.courierUid == null
-          && courierApproved(request.auth.uid) && request.resource.data.courierUid == request.auth.uid
+          && courierAvailable(request.auth.uid) && request.resource.data.courierUid == request.auth.uid
           && request.resource.data.status == 'accepted'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['courierUid','status','updatedAt']))
         ||
