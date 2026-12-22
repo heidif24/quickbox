@@ -17,7 +17,7 @@ const firebaseConfig = {
 const app = firebaseConfigured ? (getApps().length ? getApp() : initializeApp(firebaseConfig)) : null;
 export const auth = app ? getAuth(app) : null;
 export const db = app ? getFirestore(app) : null;
-export const functions = app ? getFunctions(app) : null;
+export const functions = app ? getFunctions(app, "europe-west1") : null;
 export function getFirebaseSetupMessage() {
   return missingEnv.length ? "Firebase is not configured yet. Add these environment variables: " + missingEnv.join(", ") + "." : "";
 }

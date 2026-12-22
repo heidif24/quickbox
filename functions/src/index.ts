@@ -20,7 +20,7 @@ function distanceMetres(a: GeoPoint, b: GeoPoint): number {
   return 6_371_000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
-export const dispatchNewDelivery = onDocumentCreated("deliveries/{deliveryId}", async (event) => {
+export const dispatchNewDelivery = onDocumentCreated({ document: "deliveries/{deliveryId}", region: "europe-west1" }, async (event) => {
   const snapshot = event.data;
   if (!snapshot) return;
   const delivery = snapshot.data();
@@ -77,7 +77,7 @@ export const dispatchNewDelivery = onDocumentCreated("deliveries/{deliveryId}", 
   logger.info("Dispatched delivery offers", { deliveryId: snapshot.id, count: nearby.length });
 });
 
-export const closeOffersAfterAssignment = onDocumentUpdated("deliveries/{deliveryId}", async (event) => {
+export const closeOffersAfterAssignment = onDocumentUpdated({ document: "deliveries/{deliveryId}", region: "europe-west1" }, async (event) => {
   const before = event.data?.before.data();
   const after = event.data?.after.data();
   if (!before || !after || before.status === after.status) return;
@@ -101,7 +101,7 @@ export const closeOffersAfterAssignment = onDocumentUpdated("deliveries/{deliver
 });
 
 
-export const approveCourier = onCall(async (request) => {
+export const approveCourier = onCall({ region: "europe-west1" }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
   if (request.auth.token.admin !== true) {
     throw new HttpsError("permission-denied", "QuickBox administrator access is required.");
