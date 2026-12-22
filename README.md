@@ -2,55 +2,48 @@
 
 **Deliveries that move with people.**
 
-QuickBox is a local peer-to-peer delivery marketplace. Customers create a delivery request; approved couriers can see eligible open jobs, accept one, verify collection and delivery, and receive earnings through a provider-managed marketplace payout flow.
+QuickBox is a local peer-to-peer delivery marketplace. Customers create a request with a pickup address and location point. Approved couriers can receive nearby offers, accept one, confirm collection and delivery, and later receive earnings through a verified marketplace payment provider.
 
-## Product development status
+## Implemented in this build
 
-The clean rebuild is being developed in stages. The current visual workspace is an interactive prototype. The Firebase foundation is being added; the app is not yet a live multi-user service until a Firebase project is configured and authentication, Firestore listeners, trusted dispatch functions and payment integrations are completed and deployed.
-
-## Stack
-
-- Next.js 15, React 19 and TypeScript
-- Firebase Authentication for customer and courier accounts
-- Cloud Firestore for profiles, courier availability, delivery records and live status
-- Cloud Functions for trusted courier dispatch, atomic job acceptance and payment webhooks
-- Firebase Cloud Messaging for courier offer notifications
-- Firebase Hosting or Vercel for web delivery
-
-No Supabase dependency or service is used.
+- Responsive customer and courier workspaces
+- Firebase Authentication with email/password registration and sign-in
+- Cloud Firestore user and courier profiles
+- Live customer delivery tracking
+- Courier approval gate and online/offline state
+- Browser geolocation for courier position and customer pickup point
+- Cloud Function dispatch to the nearest approved, online couriers within 8 km (up to eight offers)
+- Firestore offer stream and delivery status transitions
+- Firestore security rules and composite indexes
 
 ## Firebase setup
 
-1. Create a Firebase project in the Firebase Console.
+1. Create a Firebase project.
 2. Enable Authentication → Email/Password.
 3. Create a Cloud Firestore database.
-4. Register a Web App in Project settings.
-5. Copy .env.example to .env.local and enter the Web App configuration values.
-6. Deploy rules and indexes with: firebase deploy --only firestore:rules,firestore:indexes
-7. Deploy Cloud Functions after the functions package has been built.
+4. Register a Firebase Web App and copy the values from .env.example into .env.local (or deployment environment variables).
+5. Install the Firebase CLI and select the project with firebase use --add.
+6. Deploy Firestore rules and indexes: firebase deploy --only firestore:rules,firestore:indexes
+7. Deploy Cloud Functions: cd functions, npm install, npm run build, then firebase deploy --only functions.
 
-The values in .env.local are Firebase Web App configuration, not privileged Admin SDK credentials. Never commit .env.local, service-account JSON, private keys, payment secrets or webhook secrets.
+Cloud Functions deployment requires a Firebase project on the Blaze billing plan. Set budget alerts before enabling production traffic.
 
-## Firestore model
+## Security and trust boundaries
 
-- users/{uid} — account profile fields owned by the authenticated user.
-- couriers/{uid} — courier vehicle, availability and location; approval is admin-controlled.
-- deliveries/{deliveryId} — customer request, price split, courier assignment and lifecycle.
-- deliveryOffers/{offerId} — server-created courier-specific offers.
-- wallets/{uid} and ledger/{entryId} — server-managed balances and immutable ledger entries.
+- Users can create only their own account and customer delivery records.
+- Courier profiles are created unavailable and unapproved. An administrator must approve them; a courier cannot approve themselves.
+- Only approved couriers can change availability or accept deliveries.
+- Nearby dispatch runs in trusted Cloud Functions and uses pickup and courier GeoPoints.
+- Wallets and ledger entries are server-managed and not writable by clients.
+- Never commit .env.local, Firebase Admin service-account credentials, private keys or payment-provider secrets.
 
-All money is stored as integer minor units (for example, euro cents), never floating-point currency values.
+## Not yet production-complete
 
-## Security boundaries
+- FCM push notifications and offer expiry enforcement
+- Map address autocomplete, route estimates and drop-off geocoding
+- Pickup/dropoff PIN verification and photo proof
+- Marketplace checkout, refunds, courier wallet ledger and bank payouts
+- Admin console, identity/right-to-work checks, insurance and country-specific legal review
+- Automated security-rule tests and a production deployment
 
-- A customer can create a request only for their own UID.
-- A courier cannot approve their own account.
-- Only approved couriers can accept jobs.
-- Wallets and ledger entries are read-only to clients; trusted server code alone writes financial records.
-- Real payment collection and payouts must be handled by a marketplace payment provider after identity verification and country eligibility checks.
-
-## Run locally
-
-Run npm install, then npm run dev. Open http://localhost:3000.
-
-The prototype demonstrates the interface only. Firebase configuration and backend deployment are required before this becomes a live multi-user app.
+No Supabase dependency or service is used. The current main branch is not changed; work remains on rebuild/quickbox-v2 until review.

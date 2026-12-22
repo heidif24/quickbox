@@ -1,0 +1,100 @@
+import { initializeApp } from "firebase-admin/app";
+import { FieldValue, GeoPoint, Timestamp, getFirestore } from "firebase-admin/firestore";
+import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
+import { logger } from "firebase-functions";
+
+initializeApp();
+const db = getFirestore();
+const RADIUS_METRES = 8_000;
+const MAX_OFFERS = 8;
+
+function distanceMetres(a: GeoPoint, b: GeoPoint): number {
+  const radians = (degrees: number) => degrees * Math.PI / 180;
+  const dLat = radians(b.latitude - a.latitude);
+  const dLng = radians(b.longitude - a.longitude);
+  const lat1 = radians(a.latitude);
+  const lat2 = radians(b.latitude);
+  const h = Math.sin(dLat / 2) ** 2
+    + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+export const dispatchNewDelivery = onDocumentCreated("deliveries/{deliveryId}", async (event) => {
+  const snapshot = event.data;
+  if (!snapshot) return;
+  const delivery = snapshot.data();
+  const pickupPoint = delivery.pickupPoint;
+  if (!(pickupPoint instanceof GeoPoint)) {
+    await snapshot.ref.update({
+      dispatchStatus: "pickup_location_missing",
+      dispatchUpdatedAt: FieldValue.serverTimestamp(),
+    });
+    return;
+  }
+
+  const courierSnapshot = await db.collection("couriers")
+    .where("approved", "==", true)
+    .where("available", "==", true)
+    .get();
+
+  const nearby = courierSnapshot.docs.flatMap((courierDoc) => {
+    const courier = courierDoc.data();
+    const location = courier.location;
+    if (!(location instanceof GeoPoint)) return [];
+    const distance = distanceMetres(pickupPoint, location);
+    return distance <= RADIUS_METRES
+      ? [{ uid: courierDoc.id, distance }]
+      : [];
+  }).sort((a, b) => a.distance - b.distance).slice(0, MAX_OFFERS);
+
+  if (nearby.length === 0) {
+    await snapshot.ref.update({
+      dispatchStatus: "no_nearby_couriers",
+      dispatchUpdatedAt: FieldValue.serverTimestamp(),
+    });
+    return;
+  }
+
+  const batch = db.batch();
+  for (const courier of nearby) {
+    const offerRef = db.collection("deliveryOffers").doc();
+    batch.create(offerRef, {
+      courierUid: courier.uid,
+      deliveryId: snapshot.id,
+      status: "offered",
+      distanceMetres: Math.round(courier.distance),
+      createdAt: FieldValue.serverTimestamp(),
+      expiresAt: Timestamp.fromMillis(Date.now() + 120_000),
+    });
+  }
+  batch.update(snapshot.ref, {
+    dispatchStatus: "offers_sent",
+    offersSent: nearby.length,
+    dispatchUpdatedAt: FieldValue.serverTimestamp(),
+  });
+  await batch.commit();
+  logger.info("Dispatched delivery offers", { deliveryId: snapshot.id, count: nearby.length });
+});
+
+export const closeOffersAfterAssignment = onDocumentUpdated("deliveries/{deliveryId}", async (event) => {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  if (!before || !after || before.status === after.status) return;
+  if (!["accepted", "collected", "delivered", "cancelled"].includes(after.status)) return;
+
+  const offers = await db.collection("deliveryOffers")
+    .where("deliveryId", "==", event.params.deliveryId)
+    .where("status", "==", "offered")
+    .get();
+  if (offers.empty) return;
+
+  const batch = db.batch();
+  for (const offer of offers.docs) {
+    const acceptedCourier = after.courierUid && offer.data().courierUid === after.courierUid;
+    batch.update(offer.ref, {
+      status: acceptedCourier && after.status !== "cancelled" ? "accepted" : "closed",
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  }
+  await batch.commit();
+});

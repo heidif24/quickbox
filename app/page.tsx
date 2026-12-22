@@ -44,6 +44,7 @@ export default function Home() {
   const [role, setRole] = useState<Role>("customer");
   const [authForm, setAuthForm] = useState({ name: "", email: "", password: "" });
   const [form, setForm] = useState({ item: "", category: "Parcel", pickup: "", dropoff: "", note: "", price: "5.50" });
+  const [pickupPoint, setPickupPoint] = useState<GeoPoint | null>(null);
   const [busy, setBusy] = useState(false);
   const [busyId, setBusyId] = useState("");
   const [toast, setToast] = useState("");
@@ -88,8 +89,15 @@ export default function Home() {
     }
     if (!courier?.approved) { setDeliveries([]); setAssigned([]); return; }
     const stopOpen = courier?.available ? onSnapshot(
-      query(collection(db, "deliveries"), where("status", "==", "searching"), orderBy("createdAt", "desc")),
-      (snap) => setDeliveries(snap.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))),
+      query(collection(db, "deliveryOffers"), where("courierUid", "==", user.uid), where("status", "==", "offered"), orderBy("createdAt", "desc")),
+      async (snap) => {
+        const found = await Promise.all(snap.docs.map(async (offer) => {
+          const deliveryId = String(offer.data().deliveryId);
+          const deliverySnap = await import("firebase/firestore").then(({ getDoc }) => getDoc(doc(db, "deliveries", deliveryId)));
+          return deliverySnap.exists() ? ({ id: deliverySnap.id, ...deliverySnap.data() } as Delivery) : null;
+        }));
+        setDeliveries(found.filter((item): item is Delivery => item !== null));
+      },
       (reason) => setError(reason.message),
     ) : null;
     const stopAssigned = onSnapshot(
@@ -145,6 +153,14 @@ export default function Home() {
     } finally { setBusy(false); }
   }
 
+  function capturePickupLocation() {
+    if (!navigator.geolocation) { setError("This browser does not support location."); return; }
+    navigator.geolocation.getCurrentPosition((position) => {
+      setPickupPoint(new GeoPoint(position.coords.latitude, position.coords.longitude));
+      say("Pickup location captured. Nearby courier matching can use this point.");
+    }, () => setError("Location permission was not granted."), { enableHighAccuracy: true, timeout: 12000 });
+  }
+
   async function createRequest(event: FormEvent) {
     event.preventDefault();
     if (!user || !db) return;
@@ -160,10 +176,11 @@ export default function Home() {
         customerUid: user.uid, item: form.item.trim(), category: form.category,
         pickupAddress: form.pickup.trim(), dropoffAddress: form.dropoff.trim(), note: form.note.trim(),
         priceMinor, courierFeeMinor: priceMinor - platformFeeMinor, platformFeeMinor,
-        status: "searching", courierUid: null, pickupPoint: null, dropoffPoint: null,
+        status: "searching", courierUid: null, pickupPoint, dropoffPoint: null,
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
       setForm({ item: "", category: "Parcel", pickup: "", dropoff: "", note: "", price: "5.50" });
+      setPickupPoint(null);
       setTab("deliveries"); say("Delivery request published.");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not create the request."); }
     finally { setBusy(false); }
@@ -282,7 +299,7 @@ export default function Home() {
           <form className="formgrid" onSubmit={createRequest}>
             <Field label="WHAT ARE YOU SENDING?"><input className="control" required placeholder="e.g. Small parcel, documents, groceries" value={form.item} onChange={(event) => setForm({ ...form, item: event.target.value })}/></Field>
             <Field label="DELIVERY TYPE"><select className="control" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}><option>Parcel</option><option>Documents</option><option>Shopping</option><option>Other small item</option></select></Field>
-            <Field label="COLLECTION ADDRESS"><input className="control" required placeholder="Where is the item now?" value={form.pickup} onChange={(event) => setForm({ ...form, pickup: event.target.value })}/></Field>
+            <div className="field"><label>COLLECTION ADDRESS</label><input className="control" required placeholder="Where is the item now?" value={form.pickup} onChange={(event) => setForm({ ...form, pickup: event.target.value })}/><button type="button" className="btn outline" style={{ alignSelf: "flex-start" }} onClick={capturePickupLocation}><LocateFixed size={14}/>{pickupPoint ? "Pickup coordinates captured" : "Use my current location"}</button><span className="small muted">Coordinates help QuickBox find couriers nearby. Address text alone cannot trigger nearby dispatch.</span></div>
             <Field label="DELIVERY ADDRESS"><input className="control" required placeholder="Where should it go?" value={form.dropoff} onChange={(event) => setForm({ ...form, dropoff: event.target.value })}/></Field>
             <Field label="NOTE FOR COURIER (OPTIONAL)"><input className="control" placeholder="Size, access instructions, handling…" value={form.note} onChange={(event) => setForm({ ...form, note: event.target.value })}/></Field>
             <Field label="DELIVERY PRICE (€)"><input className="control" type="number" min="2" step=".5" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })}/></Field>
