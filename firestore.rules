@@ -1,0 +1,71 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function isAdmin() { return signedIn() && request.auth.token.admin == true; }
+    function courierApproved(uid) {
+      return exists(/databases/$(database)/documents/couriers/$(uid))
+        && get(/databases/$(database)/documents/couriers/$(uid)).data.approved == true;
+    }
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['uid','displayName','email','createdAt','updatedAt'])
+        && request.resource.data.uid == uid;
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName','photoURL','updatedAt']);
+      allow delete: if isOwner(uid) || isAdmin();
+    }
+    match /couriers/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['uid','displayName','available','approved','location','geohash','vehicleType','updatedAt','createdAt'])
+        && request.resource.data.uid == uid && request.resource.data.available == false
+        && request.resource.data.approved == false;
+      allow update: if isAdmin() || (
+        isOwner(uid) && resource.data.approved == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['available','location','geohash','updatedAt'])
+        && request.resource.data.approved == resource.data.approved
+      );
+      allow delete: if isAdmin();
+    }
+    match /deliveries/{deliveryId} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['customerUid','item','category','pickupAddress','dropoffAddress','note','priceMinor','courierFeeMinor','platformFeeMinor','status','courierUid','pickupPoint','dropoffPoint','createdAt','updatedAt'])
+        && request.resource.data.customerUid == request.auth.uid
+        && request.resource.data.status == 'searching' && request.resource.data.courierUid == null
+        && request.resource.data.priceMinor is int && request.resource.data.priceMinor >= 200
+        && request.resource.data.item is string && request.resource.data.item.size() > 0
+        && request.resource.data.pickupAddress is string && request.resource.data.dropoffAddress is string;
+      allow read: if signedIn() && (
+        resource.data.customerUid == request.auth.uid
+        || resource.data.courierUid == request.auth.uid
+        || (resource.data.status == 'searching' && courierApproved(request.auth.uid))
+      );
+      allow update: if signedIn() && (
+        (resource.data.customerUid == request.auth.uid && resource.data.status == 'searching'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['item','category','pickupAddress','dropoffAddress','note','updatedAt']))
+        ||
+        (resource.data.status == 'searching' && resource.data.courierUid == null
+          && courierApproved(request.auth.uid) && request.resource.data.courierUid == request.auth.uid
+          && request.resource.data.status == 'accepted'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['courierUid','status','updatedAt']))
+        ||
+        (resource.data.courierUid == request.auth.uid
+          && ((resource.data.status == 'accepted' && request.resource.data.status == 'collected')
+            || (resource.data.status == 'collected' && request.resource.data.status == 'delivered'))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']))
+        || isAdmin()
+      );
+      allow delete: if isAdmin() || (signedIn() && resource.data.customerUid == request.auth.uid && resource.data.status == 'searching');
+    }
+    match /deliveryOffers/{offerId} {
+      allow read: if signedIn() && resource.data.courierUid == request.auth.uid;
+      allow write: if false;
+    }
+    match /wallets/{uid} { allow read: if isOwner(uid) || isAdmin(); allow write: if false; }
+    match /ledger/{entryId} { allow read: if signedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
