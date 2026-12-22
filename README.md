@@ -47,3 +47,18 @@ Cloud Functions deployment requires a Firebase project on the Blaze billing plan
 - Automated security-rule tests and a production deployment
 
 No Supabase dependency or service is used. The current main branch is not changed; work remains on rebuild/quickbox-v2 until review.
+
+
+## Administrator setup
+
+The administrator workspace is available at `/admin`. It requires a Firebase Authentication custom claim named `admin`; a profile field alone never grants administrative access.
+
+To bootstrap the first administrator from a trusted machine with Google Application Default Credentials configured:
+
+```bash
+cd functions
+npm install
+QUICKBOX_ADMIN_UID="FIREBASE_AUTH_USER_UID" npm run set-admin
+```
+
+Then sign out and sign in again. The administrator can review courier applications at `/admin`. The approval action is a callable Cloud Function and verifies the administrator custom claim on the server.

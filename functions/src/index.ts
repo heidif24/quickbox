@@ -2,6 +2,8 @@ import { initializeApp } from "firebase-admin/app";
 import { FieldValue, GeoPoint, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { logger } from "firebase-functions";
+import { getMessaging } from "firebase-admin/messaging";
+import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 initializeApp();
 const db = getFirestore();
@@ -19,7 +21,7 @@ function distanceMetres(a: GeoPoint, b: GeoPoint): number {
   return 6_371_000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
-export const dispatchNewDelivery = onDocumentCreated("deliveries/{deliveryId}", async (event) => {
+export const dispatchNewDelivery = onDocumentCreated({ document: "deliveries/{deliveryId}", region: "europe-west1" }, async (event) => {
   const snapshot = event.data;
   if (!snapshot) return;
   const delivery = snapshot.data();
@@ -76,7 +78,7 @@ export const dispatchNewDelivery = onDocumentCreated("deliveries/{deliveryId}", 
   logger.info("Dispatched delivery offers", { deliveryId: snapshot.id, count: nearby.length });
 });
 
-export const closeOffersAfterAssignment = onDocumentUpdated("deliveries/{deliveryId}", async (event) => {
+export const closeOffersAfterAssignment = onDocumentUpdated({ document: "deliveries/{deliveryId}", region: "europe-west1" }, async (event) => {
   const before = event.data?.before.data();
   const after = event.data?.after.data();
   if (!before || !after || before.status === after.status) return;
@@ -97,4 +99,66 @@ export const closeOffersAfterAssignment = onDocumentUpdated("deliveries/{deliver
     });
   }
   await batch.commit();
+});
+
+
+export const approveCourier = onCall({ region: "europe-west1" }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
+  if (request.auth.token.admin !== true) {
+    throw new HttpsError("permission-denied", "QuickBox administrator access is required.");
+  }
+  const uid = typeof request.data?.uid === "string" ? request.data.uid.trim() : "";
+  if (!uid || uid.length > 128) throw new HttpsError("invalid-argument", "A valid courier user ID is required.");
+
+  const courierRef = db.collection("couriers").doc(uid);
+  const courierSnapshot = await courierRef.get();
+  if (!courierSnapshot.exists) throw new HttpsError("not-found", "Courier profile not found.");
+
+  await courierRef.update({
+    approved: true,
+    available: false,
+    reviewedBy: request.auth.uid,
+    reviewedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  return { uid, approved: true };
+});
+
+
+export const notifyCourierOfOffer = onDocumentCreated({
+  document: "deliveryOffers/{offerId}",
+  region: "europe-west1",
+}, async (event) => {
+  const offer = event.data?.data();
+  if (!offer || typeof offer.courierUid !== "string" || typeof offer.deliveryId !== "string") return;
+
+  const tokenSnapshot = await db.collection("deviceTokens").doc(offer.courierUid).get();
+  const token = tokenSnapshot.data()?.token;
+  if (typeof token !== "string" || !token) return;
+
+  const deliverySnapshot = await db.collection("deliveries").doc(offer.deliveryId).get();
+  if (!deliverySnapshot.exists) return;
+  const delivery = deliverySnapshot.data()!;
+  try {
+    await getMessaging().send({
+      token,
+      data: {
+        title: "A QuickBox delivery is nearby",
+        body: `${String(delivery.item ?? "New delivery")} · ${Math.round(Number(offer.distanceMetres ?? 0))} m away`,
+        deliveryId: offer.deliveryId,
+        url: "/",
+      },
+      webpush: {
+        headers: { Urgency: "high" },
+        fcmOptions: { link: "/" },
+      },
+    });
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "messaging/registration-token-not-registered" || code === "messaging/invalid-registration-token") {
+      await tokenSnapshot.ref.delete();
+    } else {
+      logger.error("Could not notify courier about delivery offer", { courierUid: offer.courierUid, error });
+    }
+  }
 });

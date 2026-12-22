@@ -14,6 +14,7 @@ import {
   MapPin, Package, Plus, Route, ShieldCheck, Wallet,
 } from "lucide-react";
 import { auth, db, firebaseConfigured, getFirebaseSetupMessage } from "@/lib/firebase";
+import { enableCourierNotifications } from "@/lib/notifications";
 
 type Role = "customer" | "courier";
 type Status = "searching" | "accepted" | "collected" | "delivered" | "cancelled";
@@ -49,6 +50,7 @@ export default function Home() {
   const [busyId, setBusyId] = useState("");
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
+  const [notificationBusy, setNotificationBusy] = useState(false);
 
   useEffect(() => {
     if (!auth) { setAuthReady(true); return; }
@@ -259,6 +261,19 @@ export default function Home() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not update availability."); }
   }
 
+  async function enableNotifications() {
+    if (!user) return;
+    setNotificationBusy(true); setError("");
+    try {
+      await enableCourierNotifications(user.uid);
+      say("Push notifications are enabled on this device.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not enable notifications.");
+    } finally {
+      setNotificationBusy(false);
+    }
+  }
+
   async function updateLocation() {
     if (!user || !db || !courier?.approved || !navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(async (position) => {
@@ -347,7 +362,7 @@ export default function Home() {
 
         {tab === "overview" && isCourier && <section className="panel">
           <div className="panelhead"><div><div className="paneltitle">Your courier status</div><div className="small muted" style={{ marginTop: 4 }}>Your account must be approved before you can go online.</div></div><span className={"tag " + (courier?.approved ? "" : "orange")}>{courier?.approved ? (courier.available ? "Available" : "Offline") : "Approval pending"}</span></div>
-          {!courier?.approved ? <div className="notice">Your courier profile has been created and is awaiting review. You cannot receive or accept jobs until QuickBox approves your account.</div> : <><div className="availability"><div><div style={{ fontSize: 13, fontWeight: 800 }}>{courier.available ? "You are visible to customers" : "You are currently offline"}</div><div className="small muted" style={{ marginTop: 4 }}>Go online when you are ready to accept deliveries.</div></div><button className={"switch " + (courier.available ? "on" : "")} onClick={toggleAvailability} aria-label="Toggle availability"><span/></button></div><div style={{ marginTop: 13 }}><button className="btn outline" onClick={updateLocation}><LocateFixed size={14}/> Update my location</button></div></>}
+          {!courier?.approved ? <div className="notice">Your courier profile has been created and is awaiting review. You cannot receive or accept jobs until QuickBox approves your account.</div> : <><div className="availability"><div><div style={{ fontSize: 13, fontWeight: 800 }}>{courier.available ? "You are visible to customers" : "You are currently offline"}</div><div className="small muted" style={{ marginTop: 4 }}>Go online when you are ready to accept deliveries.</div></div><button className={"switch " + (courier.available ? "on" : "")} onClick={toggleAvailability} aria-label="Toggle availability"><span/></button></div><div style={{ marginTop: 13, display: "flex", gap: 9, flexWrap: "wrap" }}><button className="btn outline" onClick={updateLocation}><LocateFixed size={14}/> Update my location</button><button className="btn outline" onClick={enableNotifications} disabled={notificationBusy}>{notificationBusy ? "Enabling…" : "Enable job notifications"}</button></div></>}
         </section>}
 
         {(tab === "overview" || tab === "deliveries") && <section className="panel">
