@@ -406,7 +406,7 @@ export const expireAndRedispatchOffers = onSchedule({
     if (stillActive) continue;
     const alreadyOffered = new Set(allOffers.docs.map((offer) => offer.data().courierUid));
     const candidates = couriers.docs.flatMap((courierDoc) => {
-      if (alreadyOffered.has(courierDoc.id)) return [];
+      if (alreadyOffered.has(courierDoc.id) || typeof courierDoc.data().mollieOrganizationId !== "string") return [];
       const location = courierDoc.data().location;
       if (!(location instanceof GeoPoint)) return [];
       const distance = distanceMetres(delivery.pickupPoint as GeoPoint, location);
@@ -480,12 +480,12 @@ export const getHandoverPins = onCall({
   if (data.paymentStatus !== "paid" || !["searching", "accepted", "collected"].includes(data.status)) {
     throw new HttpsError("failed-precondition", "Handover PINs are available after payment is confirmed.");
   }
-  if (!data.pickupPinCiphertext || !data.dropoffPinCiphertext) {
-    throw new HttpsError("not-found", "Handover PINs have already been used or expired. Contact support if you need help.");
+  if (!data.pickupPinCiphertext && !data.dropoffPinCiphertext) {
+    throw new HttpsError("not-found", "Both handover PINs have already been used. Contact support if you need help.");
   }
   return {
-    pickupPin: decryptPin(data.pickupPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()),
-    dropoffPin: decryptPin(data.dropoffPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()),
+    pickupPin: data.pickupPinCiphertext ? decryptPin(data.pickupPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()) : null,
+    dropoffPin: data.dropoffPinCiphertext ? decryptPin(data.dropoffPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()) : null,
   };
 });
 
@@ -757,7 +757,7 @@ export const adminRefundMolliePayment = onCall({
   if (!delivery.exists) throw new HttpsError("not-found", "Delivery not found.");
   const data = delivery.data()!;
   if (!data.molliePaymentId || data.paymentStatus !== "paid") throw new HttpsError("failed-precondition", "There is no completed payment to refund.");
-  if (amountMinor > Number(data.priceMinor) || data.payoutStatus === "routed") {
+  if (amountMinor > Number(data.priceMinor) || data.payoutStatus === "routed" || data.status === "delivered") {
     throw new HttpsError("failed-precondition", "This refund requires manual review because funds have already been routed or the amount exceeds the payment.");
   }
   const refundRef = db.collection("refundRequests").doc(refundId);
@@ -769,6 +769,10 @@ export const adminRefundMolliePayment = onCall({
   }, undefined, `quickbox-refund-${refundId}`);
   await refundRef.set({ providerRefundId: refund.id, status: refund.status, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   await ref.update({ refundStatus: refund.status, refundAmountMinor: FieldValue.increment(amountMinor), updatedAt: FieldValue.serverTimestamp() });
+  await db.collection("ledger").doc(`${refundId}_customer_refund`).create({
+    uid: data.customerUid, deliveryId, type: "customer_refund", amountMinor,
+    currency: "EUR", provider: "mollie", providerRefundId: refund.id, createdAt: FieldValue.serverTimestamp(),
+  });
   return { refundId, providerRefundId: refund.id, status: refund.status };
 });
 
@@ -811,4 +815,39 @@ export const dispatchPaidDelivery = onDocumentUpdated({
     dispatchStatus: "offers_sent", offersSent: nearby.length, dispatchUpdatedAt: FieldValue.serverTimestamp(),
   });
   await batch.commit();
+});
+
+
+export const refreshDeliveryPayment = onCall({
+  region: "europe-west1", secrets: [MOLLIE_API_KEY],
+}, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
+  const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
+  const ref = db.collection("deliveries").doc(deliveryId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
+  const data = snap.data()!;
+  if (data.customerUid !== request.auth.uid) throw new HttpsError("permission-denied", "Only the customer can check this payment.");
+  if (!data.molliePaymentId) throw new HttpsError("failed-precondition", "No Mollie payment has been created for this delivery.");
+  const payment = await mollieRequest(`/payments/${data.molliePaymentId}`, "GET");
+  if (payment.status === "paid" && data.paymentStatus !== "paid") {
+    await db.runTransaction(async (tx) => {
+      const current = await tx.get(ref);
+      if (!current.exists || current.data()?.paymentStatus === "paid") return;
+      const fresh = current.data()!;
+      tx.update(ref, { paymentStatus: "paid", paymentPaidAt: FieldValue.serverTimestamp(),
+        status: fresh.status === "awaiting_payment" ? "searching" : fresh.status, updatedAt: FieldValue.serverTimestamp() });
+      tx.create(db.collection("ledger").doc(`${deliveryId}_customer_charge`), {
+        uid: fresh.customerUid, deliveryId, type: "customer_payment", amountMinor: -Number(fresh.priceMinor),
+        currency: "EUR", provider: "mollie", providerPaymentId: payment.id, createdAt: FieldValue.serverTimestamp(),
+      });
+      tx.create(db.collection("ledger").doc(`${deliveryId}_platform_fee`), {
+        uid: "platform", deliveryId, type: "platform_commission", amountMinor: Number(fresh.platformFeeMinor),
+        currency: "EUR", provider: "mollie", providerPaymentId: payment.id, createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+  } else if (["failed", "canceled", "expired"].includes(payment.status)) {
+    await ref.update({ paymentStatus: payment.status, paymentUpdatedAt: FieldValue.serverTimestamp() });
+  }
+  return { status: payment.status, deliveryId };
 });
