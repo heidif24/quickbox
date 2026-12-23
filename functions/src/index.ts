@@ -559,6 +559,11 @@ export const mollieWebhook = onRequest({
     const snap = await ref.get();
     if (!snap.exists) { res.status(404).send("Delivery not found"); return; }
     const delivery = snap.data()!;
+    const expectedValue = (Number(delivery.priceMinor) / 100).toFixed(2);
+    if (payment.metadata?.deliveryId !== deliveryId || payment.metadata?.customerUid !== delivery.customerUid
+      || payment.amount?.currency !== "EUR" || Number(payment.amount?.value).toFixed(2) !== expectedValue) {
+      res.status(400).send("Payment metadata or amount does not match this delivery"); return;
+    }
     if (delivery.molliePaymentId && delivery.molliePaymentId !== paymentId) { res.status(200).send("Ignored: superseded payment"); return; }
     if (payment.status === "paid") {
       await db.runTransaction(async (tx) => {
@@ -667,14 +672,15 @@ export const routeCourierAfterDelivery = onDocumentUpdated({
     amount: platformAmount, destination: { type: "organization", organizationId: MOLLIE_ORGANIZATION_ID.value() },
     description: `QuickBox platform commission ${event.params.deliveryId.slice(-8)}`,
   }, undefined, `quickbox-route-platform-${event.params.deliveryId}`);
-  await routeRef.set({
-    status: "routed", courierRouteId: courierRoute.id, platformRouteId: platformRoute.id,
-    courierOrganizationId: organizationId, courierAmountMinor: Number(after.courierFeeMinor),
-    platformAmountMinor: Number(after.platformFeeMinor), routedAt: FieldValue.serverTimestamp(),
-  }, { merge: true });
-  await event.data!.after.ref.update({ payoutStatus: "routed", payoutRoutedAt: FieldValue.serverTimestamp() });
   await db.runTransaction(async (tx) => {
+    const currentRoute = await tx.get(routeRef);
+    if (currentRoute.data()?.status === "routed") return;
     const walletRef = db.collection("wallets").doc(courierUid);
+    tx.set(routeRef, {
+      status: "routed", courierRouteId: courierRoute.id, platformRouteId: platformRoute.id,
+      courierOrganizationId: organizationId, courierAmountMinor: Number(after.courierFeeMinor),
+      platformAmountMinor: Number(after.platformFeeMinor), routedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
     tx.set(walletRef, {
       pendingMinor: FieldValue.increment(-Number(after.courierFeeMinor)),
       routedMinor: FieldValue.increment(Number(after.courierFeeMinor)),
@@ -685,6 +691,7 @@ export const routeCourierAfterDelivery = onDocumentUpdated({
       amountMinor: Number(after.courierFeeMinor), currency: "EUR",
       provider: "mollie", providerRouteId: courierRoute.id, createdAt: FieldValue.serverTimestamp(),
     });
+    tx.update(event.data!.after.ref, { payoutStatus: "routed", payoutRoutedAt: FieldValue.serverTimestamp() });
   });
 });
 
@@ -897,6 +904,11 @@ export const refreshDeliveryPayment = onCall({
   if (data.customerUid !== request.auth.uid) throw new HttpsError("permission-denied", "Only the customer can check this payment.");
   if (!data.molliePaymentId) throw new HttpsError("failed-precondition", "No Mollie payment has been created for this delivery.");
   const payment = await mollieRequest(`/payments/${data.molliePaymentId}`, "GET");
+  const expectedValue = (Number(data.priceMinor) / 100).toFixed(2);
+  if (payment.metadata?.deliveryId !== deliveryId || payment.metadata?.customerUid !== data.customerUid
+    || payment.amount?.currency !== "EUR" || Number(payment.amount?.value).toFixed(2) !== expectedValue) {
+    throw new HttpsError("failed-precondition", "The Mollie payment does not match this delivery.");
+  }
   if (payment.status === "paid" && data.paymentStatus !== "paid") {
     await db.runTransaction(async (tx) => {
       const current = await tx.get(ref);
