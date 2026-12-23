@@ -2,6 +2,7 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
     function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.token.admin == true; }
     function delivery(deliveryId) {
       return firestore.get(/databases/(default)/documents/deliveries/$(deliveryId)).data;
     }
@@ -14,7 +15,7 @@ service firebase.storage {
         && request.resource.contentType.matches('image/.*');
       allow read: if signedIn()
         && (delivery(deliveryId).customerUid == request.auth.uid
-          || delivery(deliveryId).courierUid == request.auth.uid);
+          || delivery(deliveryId).courierUid == request.auth.uid));
       allow update, delete: if false;
     }
   }
