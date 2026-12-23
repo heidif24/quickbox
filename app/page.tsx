@@ -55,7 +55,8 @@ export default function Home() {
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [handoverPins, setHandoverPins] = useState<{ deliveryId: string; pickupPin: string | null; dropoffPin: string | null } | null>(null);
   const [businessName, setBusinessName] = useState("");
-  const [businessRegistrationNumber, setBusinessRegistrationNumber] = useState("");\n  const [businessRegistered, setBusinessRegistered] = useState(false);
+  const [businessRegistrationNumber, setBusinessRegistrationNumber] = useState("");
+  const [businessRegistered, setBusinessRegistered] = useState(false);
   const [wallet, setWallet] = useState<{ pendingMinor?: number; routedMinor?: number } | null>(null);
   const [supportSubject, setSupportSubject] = useState("");
   const [supportMessage, setSupportMessage] = useState("");
