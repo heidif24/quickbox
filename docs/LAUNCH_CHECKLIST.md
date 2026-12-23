@@ -22,7 +22,7 @@ This checklist is deliberately split between code readiness and account-owner ac
 - [ ] Upgrade to Blaze and configure budget alerts.
 - [ ] Register the Firebase Web App and add its six public configuration values to Vercel.
 - [ ] Generate a 32-byte PIN encryption key: `openssl rand -base64 32`.
-- [ ] Set Firebase Functions secrets: `MOLLIE_API_KEY`, `MOLLIE_CLIENT_ID`, `MOLLIE_CLIENT_SECRET`, `MOLLIE_REDIRECT_URI`, `MOLLIE_ORGANIZATION_ID`, and `QUICKBOX_PIN_ENCRYPTION_KEY`.
+- [ ] Set Firebase Functions secrets: `MOLLIE_API_KEY`, `MOLLIE_PROFILE_ID`, `MOLLIE_CLIENT_ID`, `MOLLIE_CLIENT_SECRET`, `MOLLIE_REDIRECT_URI`, `MOLLIE_ORGANIZATION_ID`, and `QUICKBOX_PIN_ENCRYPTION_KEY`.
 - [ ] Set `QUICKBOX_APP_URL` in `functions/.env.<project-id>` to the stable, verified HTTPS QuickBox domain.
 - [ ] Register that exact `MOLLIE_REDIRECT_URI` in the Mollie OAuth app.
 - [ ] Bootstrap the first administrator using the trusted Admin SDK script.
