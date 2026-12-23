@@ -13,6 +13,7 @@ const db = getFirestore();
 const RADIUS_METRES = 8_000;
 const MAX_OFFERS = 8;
 const MOLLIE_API_KEY = defineSecret("MOLLIE_API_KEY");
+const MOLLIE_PROFILE_ID = defineSecret("MOLLIE_PROFILE_ID");
 const MOLLIE_CLIENT_ID = defineSecret("MOLLIE_CLIENT_ID");
 const MOLLIE_CLIENT_SECRET = defineSecret("MOLLIE_CLIENT_SECRET");
 const MOLLIE_REDIRECT_URI = defineSecret("MOLLIE_REDIRECT_URI");
@@ -348,7 +349,7 @@ export const cancelDelivery = onCall({
     refund = await mollieRequest(`/payments/${data.molliePaymentId}/refunds`, "POST", {
       amount: { currency: "EUR", value: (refundRemaining / 100).toFixed(2) },
       description: `QuickBox cancellation ${deliveryId.slice(-8)}`,
-    }, undefined, `quickbox-cancel-refund-${deliveryId}`);
+    }, undefined, stableIdempotencyKey(`refund:cancel:${deliveryId}`));
     await db.collection("ledger").doc(`${deliveryId}_customer_cancel_refund`).set({
       uid: data.customerUid, deliveryId, type: "customer_refund",
       amountMinor: refundRemaining, currency: "EUR", provider: "mollie",
@@ -463,6 +464,13 @@ export const expireAndRedispatchOffers = onSchedule({
 });
 
 
+function stableIdempotencyKey(seed: string) {
+  const bytes = createHash("sha256").update(seed).digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 function encryptPin(pin: string, encodedKey: string) {
   const key = Buffer.from(encodedKey, "base64");
   if (key.length !== 32) throw new HttpsError("failed-precondition", "QuickBox PIN encryption key must be a base64-encoded 32-byte key.");
@@ -541,7 +549,7 @@ export const createMollieCheckout = onCall({
     redirectUrl: `${QUICKBOX_APP_URL.value()}/?payment=return&deliveryId=${encodeURIComponent(deliveryId)}`,
     webhookUrl,
     metadata: { deliveryId, customerUid: request.auth.uid },
-  }, undefined, `quickbox-checkout-${deliveryId}-${paymentAttempt}`);
+  }, undefined, stableIdempotencyKey(`checkout:${deliveryId}:${paymentAttempt}`));
   const checkoutUrl = payment._links?.checkout?.href;
   if (!payment.id || !checkoutUrl) throw new HttpsError("internal", "Mollie did not return a checkout URL.");
   await ref.update({
@@ -684,14 +692,14 @@ export const routeCourierAfterDelivery = onDocumentUpdated({
     ?? await mollieRequest(`/payments/${paymentId}/routes`, "POST", {
       amount: courierAmount, destination: { type: "organization", organizationId },
       description: courierDescription,
-    }, undefined, `quickbox-route-courier-${event.params.deliveryId}`);
+    }, undefined, stableIdempotencyKey(`route:courier:${event.params.deliveryId}`));
   const platformRoute = routes.find((route: Record<string, any>) =>
     route.description === platformDescription && route.destination?.organizationId === platformOrganizationId
       && route.amount?.value === platformAmount.value && route.amount?.currency === "EUR")
     ?? await mollieRequest(`/payments/${paymentId}/routes`, "POST", {
       amount: platformAmount, destination: { type: "organization", organizationId: platformOrganizationId },
       description: platformDescription,
-    }, undefined, `quickbox-route-platform-${event.params.deliveryId}`);
+    }, undefined, stableIdempotencyKey(`route:platform:${event.params.deliveryId}`));
   await db.runTransaction(async (tx) => {
     const currentRoute = await tx.get(routeRef);
     if (currentRoute.data()?.status === "routed") return;
@@ -858,7 +866,7 @@ export const adminRefundMolliePayment = onCall({
   await refundRef.set({ deliveryId, amountMinor, reason, status: "processing", requestedBy: request.auth.uid, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   const refund = await mollieRequest(`/payments/${data.molliePaymentId}/refunds`, "POST", {
     amount: { currency: "EUR", value: (amountMinor / 100).toFixed(2) }, description: reason,
-  }, undefined, `quickbox-refund-${refundId}`);
+  }, undefined, stableIdempotencyKey(`refund:admin:${refundId}`));
   await refundRef.set({ providerRefundId: refund.id, status: refund.status, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   await ref.update({
     status: "cancelled", refundStatus: refund.status,
