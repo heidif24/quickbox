@@ -668,16 +668,28 @@ export const routeCourierAfterDelivery = onDocumentUpdated({
   const existing = await routeRef.get();
   if (existing.data()?.status === "routed") return;
   await routeRef.set({ status: "routing", deliveryId: event.params.deliveryId, courierUid, paymentId, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  const platformOrganizationId = MOLLIE_ORGANIZATION_ID.value();
+  if (!platformOrganizationId.startsWith("org_")) throw new Error("QuickBox Mollie organization ID is not configured.");
   const courierAmount = { currency: "EUR", value: (Number(after.courierFeeMinor) / 100).toFixed(2) };
   const platformAmount = { currency: "EUR", value: (Number(after.platformFeeMinor) / 100).toFixed(2) };
-  const courierRoute = await mollieRequest(`/payments/${paymentId}/routes`, "POST", {
-    amount: courierAmount, destination: { type: "organization", organizationId },
-    description: `QuickBox courier earnings ${event.params.deliveryId.slice(-8)}`,
-  }, undefined, `quickbox-route-courier-${event.params.deliveryId}`);
-  const platformRoute = await mollieRequest(`/payments/${paymentId}/routes`, "POST", {
-    amount: platformAmount, destination: { type: "organization", organizationId: MOLLIE_ORGANIZATION_ID.value() },
-    description: `QuickBox platform commission ${event.params.deliveryId.slice(-8)}`,
-  }, undefined, `quickbox-route-platform-${event.params.deliveryId}`);
+  const courierDescription = `QuickBox courier earnings ${event.params.deliveryId.slice(-8)}`;
+  const platformDescription = `QuickBox platform commission ${event.params.deliveryId.slice(-8)}`;
+  const existingRoutes = await mollieRequest(`/payments/${paymentId}/routes`, "GET");
+  const routes = existingRoutes._embedded?.routes ?? [];
+  const courierRoute = routes.find((route: Record<string, any>) =>
+    route.description === courierDescription && route.destination?.organizationId === organizationId
+      && route.amount?.value === courierAmount.value && route.amount?.currency === "EUR")
+    ?? await mollieRequest(`/payments/${paymentId}/routes`, "POST", {
+      amount: courierAmount, destination: { type: "organization", organizationId },
+      description: courierDescription,
+    }, undefined, `quickbox-route-courier-${event.params.deliveryId}`);
+  const platformRoute = routes.find((route: Record<string, any>) =>
+    route.description === platformDescription && route.destination?.organizationId === platformOrganizationId
+      && route.amount?.value === platformAmount.value && route.amount?.currency === "EUR")
+    ?? await mollieRequest(`/payments/${paymentId}/routes`, "POST", {
+      amount: platformAmount, destination: { type: "organization", organizationId: platformOrganizationId },
+      description: platformDescription,
+    }, undefined, `quickbox-route-platform-${event.params.deliveryId}`);
   await db.runTransaction(async (tx) => {
     const currentRoute = await tx.get(routeRef);
     if (currentRoute.data()?.status === "routed") return;
