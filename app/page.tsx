@@ -239,16 +239,20 @@ export default function Home() {
     finally { setBusyId(""); }
   }
 
-  async function advance(item: Delivery, status: "collected" | "delivered") {
-    if (!functions) return;
+  async function advance(item: Delivery, status: "collected" | "delivered", file: File) {
+    if (!functions || !storage || !user) return;
+    if (!file.type.startsWith("image/") || file.size > 10 * 1024 * 1024) { setError("Choose an image smaller than 10 MB."); return; }
     const pin = window.prompt(status === "collected" ? "Enter the customer's collection PIN" : "Enter the customer's delivery PIN");
     if (!pin) return;
     setBusyId(item.id); setError("");
     try {
+      const phase = status === "collected" ? "pickup" : "dropoff";
+      const path = `deliveryProofs/${item.id}/${phase}/${user.uid}-${Date.now()}`;
+      await uploadBytes(storageRef(storage, path), file, { contentType: file.type, customMetadata: { uid: user.uid, deliveryId: item.id, phase } });
       await httpsCallable(functions, "verifyDeliveryHandover")({
-        deliveryId: item.id, phase: status === "collected" ? "pickup" : "dropoff", pin: pin.trim(),
+        deliveryId: item.id, phase, pin: pin.trim(), proofPath: path,
       });
-      say(status === "collected" ? "Collection PIN verified." : "Delivery PIN verified. Delivery completed.");
+      say(status === "collected" ? "Collection PIN and photo verified." : "Delivery PIN and photo verified. Delivery completed.");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not update the delivery."); }
     finally { setBusyId(""); }
   }
