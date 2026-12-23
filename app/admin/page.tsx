@@ -8,7 +8,7 @@ import { ArrowLeft, CheckCircle2, ShieldCheck, Users } from "lucide-react";
 import Link from "next/link";
 import { auth, db, firebaseConfigured, functions } from "@/lib/firebase";
 
-type Courier = {
+type Delivery = { id: string; item: string; pickupAddress: string; dropoffAddress: string; status: string; priceMinor?: number; courierUid?: string | null; };\ntype Courier = {
   id: string;
   displayName?: string;
   vehicleType?: string;
@@ -20,7 +20,7 @@ export default function AdminPage() {
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [ready, setReady] = useState(false);
-  const [pending, setPending] = useState<Courier[]>([]);
+  const [pending, setPending] = useState<Courier[]>([]);\n  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [busyUid, setBusyUid] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -51,6 +51,16 @@ export default function AdminPage() {
     );
   }, [user, isAdmin]);
 
+  useEffect(() => {
+    if (!user || !isAdmin || !db) { setDeliveries([]); return; }
+    return onSnapshot(
+      query(collection(db, "deliveries"), orderBy("createdAt", "desc")),
+      (snapshot) => setDeliveries(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))
+        .filter((item) => ["searching", "accepted", "collected"].includes(item.status)).slice(0, 50)),
+      (reason) => setError(reason.message),
+    );
+  }, [user, isAdmin]);
+
   async function approve(uid: string) {
     if (!functions) return;
     setBusyUid(uid); setError(""); setMessage("");
@@ -73,6 +83,12 @@ export default function AdminPage() {
       <div className="brand"><span className="brandmark"><ShieldCheck size={20}/></span>quickbox <span className="pill">ADMINISTRATION</span></div>
       <Link href="/" className="btn outline"><ArrowLeft size={14}/> Back to app</Link>
     </header>
+    <section className="panel" style={{ marginTop: 28 }}>
+      <div className="panelhead"><div><div className="paneltitle">Live delivery operations</div><div className="small muted" style={{ marginTop: 4 }}>Recent requests currently awaiting a courier or in progress.</div></div><span className="tag">{deliveries.length} active</span></div>
+      {deliveries.length === 0 ? <div className="empty">No active deliveries at the moment.</div> : deliveries.map((delivery) => <div className="job" key={delivery.id} style={{ padding: "12px 0", borderBottom: "1px solid #edf1ed" }}>
+        <div className="jobicon"><Users size={18}/></div><div className="jobmain"><div className="jobtitle">{delivery.item}</div><div className="jobroute">{delivery.pickupAddress} → {delivery.dropoffAddress}</div><div className="small muted">QB-{delivery.id.slice(-6).toUpperCase()} · Courier: {delivery.courierUid || "Not assigned"}</div></div><div style={{ textAlign: "right" }}><span className="tag gray">{delivery.status}</span><div className="small muted" style={{ marginTop: 5 }}>{typeof delivery.priceMinor === "number" ? (delivery.priceMinor / 100).toFixed(2) + " EUR" : ""}</div></div>
+      </div>)}
+    </section>
     <section className="panel" style={{ marginTop: 28 }}>
       <div className="panelhead">
         <div><div className="paneltitle">Courier review</div><div className="small muted" style={{ marginTop: 4 }}>Review new courier profiles before allowing them to receive delivery requests.</div></div>
