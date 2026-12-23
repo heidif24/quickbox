@@ -351,6 +351,34 @@ export default function Home() {
     finally { setBusyId(""); }
   }
 
+  async function checkPayment(deliveryId: string) {
+    if (!functions) return;
+    setBusyId(deliveryId); setError("");
+    try {
+      const result = await httpsCallable(functions, "refreshDeliveryPayment")({ deliveryId });
+      const status = (result.data as { status: string }).status;
+      if (status === "paid") {
+        const pins = await httpsCallable(functions, "getHandoverPins")({ deliveryId });
+        setHandoverPins({ deliveryId, ...(pins.data as { pickupPin: string | null; dropoffPin: string | null }) });
+        say("Payment confirmed. Your handover PINs are ready.");
+      } else {
+        setError(`Mollie reports payment status: ${status}. You can try again shortly.`);
+      }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not refresh payment status."); }
+    finally { setBusyId(""); }
+  }
+
+  async function refreshCourierMollie() {
+    if (!functions) return;
+    setBusy(true); setError("");
+    try {
+      const result = await httpsCallable(functions, "refreshCourierMollieStatus")({});
+      const status = (result.data as { settlementStatus: string }).settlementStatus;
+      say(`Mollie settlement capability: ${status}.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not refresh Mollie status."); }
+    finally { setBusy(false); }
+  }
+
   async function revealPins(deliveryId: string) {
     if (!functions) return;
     try {
@@ -461,7 +489,7 @@ export default function Home() {
 
         {tab === "overview" && isCourier && <section className="panel">
           <div className="panelhead"><div><div className="paneltitle">Your courier status</div><div className="small muted" style={{ marginTop: 4 }}>Your account must be approved before you can go online.</div></div><span className={"tag " + (courier?.approved ? "" : "orange")}>{courier?.approved ? (courier.available ? "Available" : "Offline") : "Approval pending"}</span></div>
-          {!courier?.approved ? <div className="notice">Your courier profile has been created and is awaiting review. You cannot receive or accept jobs until QuickBox approves your account.</div> : <><div className="availability"><div><div style={{ fontSize: 13, fontWeight: 800 }}>{courier.available ? "You are visible to customers" : "You are currently offline"}</div><div className="small muted" style={{ marginTop: 4 }}>Go online when you are ready to accept deliveries.</div></div><button className={"switch " + (courier.available ? "on" : "")} onClick={toggleAvailability} aria-label="Toggle availability"><span/></button></div><div style={{ marginTop: 13, display: "flex", gap: 9, flexWrap: "wrap" }}><button className="btn outline" onClick={updateLocation}><LocateFixed size={14}/> Update my location</button><button className="btn outline" onClick={enableNotifications} disabled={notificationBusy}>{notificationBusy ? "Enabling…" : "Enable job notifications"}</button></div></>}{courier?.mollieOrganizationId && <div className="notice" style={{ marginTop: 14 }}>Mollie connected · settlements: <strong>{courier.mollieSettlementStatus || "pending verification"}</strong>. You can go online once settlements are enabled.</div>}{!courier?.mollieOrganizationId && <div className="notice" style={{ marginTop: 14 }}><strong>Connect your registered courier business with Mollie</strong><p className="small" style={{ margin: "6px 0 10px" }}>Mollie Marketplace requires a registered legal entity. Private individuals cannot be onboarded as marketplace sellers. Complete Mollie's verification to receive routed earnings.</p><div className="formgrid"><Field label="REGISTERED BUSINESS NAME"><input className="control" value={businessName} onChange={(event) => setBusinessName(event.target.value)} placeholder="Registered business name"/></Field><Field label="BUSINESS REGISTRATION NUMBER"><input className="control" value={businessRegistrationNumber} onChange={(event) => setBusinessRegistrationNumber(event.target.value)} placeholder="Chamber of Commerce number"/></Field></div><label className="small" style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 10 }}><input type="checkbox" checked={businessRegistered} onChange={(event) => setBusinessRegistered(event.target.checked)}/> I confirm that these details belong to my registered business or sole-trader entity.</label><button className="btn primary" style={{ marginTop: 10 }} disabled={busy || !businessRegistered || !businessName.trim() || !businessRegistrationNumber.trim()} onClick={connectCourierMollie}>Connect with Mollie <ArrowRight size={13}/></button></div>}
+          {!courier?.approved ? <div className="notice">Your courier profile has been created and is awaiting review. You cannot receive or accept jobs until QuickBox approves your account.</div> : <><div className="availability"><div><div style={{ fontSize: 13, fontWeight: 800 }}>{courier.available ? "You are visible to customers" : "You are currently offline"}</div><div className="small muted" style={{ marginTop: 4 }}>Go online when you are ready to accept deliveries.</div></div><button className={"switch " + (courier.available ? "on" : "")} onClick={toggleAvailability} aria-label="Toggle availability"><span/></button></div><div style={{ marginTop: 13, display: "flex", gap: 9, flexWrap: "wrap" }}><button className="btn outline" onClick={updateLocation}><LocateFixed size={14}/> Update my location</button><button className="btn outline" onClick={enableNotifications} disabled={notificationBusy}>{notificationBusy ? "Enabling…" : "Enable job notifications"}</button></div></>}{courier?.mollieOrganizationId && <div className="notice" style={{ marginTop: 14 }}>Mollie connected · settlements: <strong>{courier.mollieSettlementStatus || "pending verification"}</strong>. You can go online once settlements are enabled.<div><button className="btn outline" style={{ marginTop: 8 }} disabled={busy} onClick={refreshCourierMollie}>Refresh Mollie verification</button></div></div>}{!courier?.mollieOrganizationId && <div className="notice" style={{ marginTop: 14 }}><strong>Connect your registered courier business with Mollie</strong><p className="small" style={{ margin: "6px 0 10px" }}>Mollie Marketplace requires a registered legal entity. Private individuals cannot be onboarded as marketplace sellers. Complete Mollie's verification to receive routed earnings.</p><div className="formgrid"><Field label="REGISTERED BUSINESS NAME"><input className="control" value={businessName} onChange={(event) => setBusinessName(event.target.value)} placeholder="Registered business name"/></Field><Field label="BUSINESS REGISTRATION NUMBER"><input className="control" value={businessRegistrationNumber} onChange={(event) => setBusinessRegistrationNumber(event.target.value)} placeholder="Chamber of Commerce number"/></Field></div><label className="small" style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 10 }}><input type="checkbox" checked={businessRegistered} onChange={(event) => setBusinessRegistered(event.target.checked)}/> I confirm that these details belong to my registered business or sole-trader entity.</label><button className="btn primary" style={{ marginTop: 10 }} disabled={busy || !businessRegistered || !businessName.trim() || !businessRegistrationNumber.trim()} onClick={connectCourierMollie}>Connect with Mollie <ArrowRight size={13}/></button></div>}
         </section>}
 
         {(tab === "overview" || tab === "deliveries") && <section className="panel">
@@ -472,6 +500,7 @@ export default function Home() {
               {isCourier && item.status === "searching" && <button className="btn primary" style={{ marginTop: 9 }} disabled={!courier?.approved || !courier.available || busyId === item.id} onClick={() => accept(item)}>{busyId === item.id ? "Accepting…" : "Accept delivery"} <ArrowRight size={13}/></button>}
               {isCourier && item.courierUid === user.uid && item.status === "accepted" && <label className="btn primary" style={{ marginTop: 9, cursor: "pointer" }}>Verify collection + photo <input type="file" accept="image/*" capture="environment" hidden disabled={busyId === item.id} onChange={(event) => { const file = event.target.files?.[0]; if (file) void advance(item, "collected", file); event.currentTarget.value = ""; }}/><CheckCircle2 size={14}/></label>}
               {isCourier && item.courierUid === user.uid && item.status === "collected" && <label className="btn dark" style={{ marginTop: 9, cursor: "pointer" }}>Verify delivery + photo <input type="file" accept="image/*" capture="environment" hidden disabled={busyId === item.id} onChange={(event) => { const file = event.target.files?.[0]; if (file) void advance(item, "delivered", file); event.currentTarget.value = ""; }}/><CheckCircle2 size={14}/></label>}
+              {!isCourier && item.status === "awaiting_payment" && item.paymentStatus && item.paymentStatus !== "unpaid" && <button className="btn outline" style={{ marginTop: 9 }} disabled={busyId === item.id} onClick={() => checkPayment(item.id)}>Check payment status</button>}
               {!isCourier && item.status === "awaiting_payment" && <button className="btn primary" style={{ marginTop: 9 }} disabled={busyId === item.id} onClick={() => payDelivery(item.id)}>{busyId === item.id ? "Opening checkout…" : "Pay securely with Mollie"}</button>}
               {!isCourier && item.paymentStatus === "paid" && ["searching","accepted","collected"].includes(item.status) && <button className="btn outline" style={{ marginTop: 9 }} onClick={() => revealPins(item.id)}>View handover PINs</button>}
               {!isCourier && item.status === "searching" && <button className="btn outline" style={{ marginTop: 9 }} onClick={() => cancel(item)}>Cancel request</button>}
