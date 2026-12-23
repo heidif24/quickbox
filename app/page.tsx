@@ -13,7 +13,8 @@ import {
   ArrowRight, Bike, Box, CheckCircle2, Compass, LocateFixed, LogOut,
   MapPin, Package, Plus, Route, ShieldCheck, Wallet,
 } from "lucide-react";
-import { auth, db, firebaseConfigured, getFirebaseSetupMessage } from "@/lib/firebase";
+import { auth, db, firebaseConfigured, getFirebaseSetupMessage, functions } from "@/lib/firebase";
+import { httpsCallable } from "firebase/functions";
 import { enableCourierNotifications } from "@/lib/notifications";
 
 type Role = "customer" | "courier";
@@ -51,6 +52,7 @@ export default function Home() {
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
   const [notificationBusy, setNotificationBusy] = useState(false);
+  const [handoverPins, setHandoverPins] = useState<{ pickupPin: string; dropoffPin: string } | null>(null);
 
   useEffect(() => {
     if (!auth) { setAuthReady(true); return; }
@@ -207,14 +209,16 @@ export default function Home() {
     if (!Number.isFinite(priceMinor) || priceMinor < 200) { setError("The delivery price must be at least €2.00."); return; }
     setBusy(true); setError("");
     try {
-      const platformFeeMinor = Math.round(priceMinor * 0.2);
-      await addDoc(collection(db, "deliveries"), {
-        customerUid: user.uid, item: form.item.trim(), category: form.category,
-        pickupAddress: form.pickup.trim(), dropoffAddress: form.dropoff.trim(), note: form.note.trim(),
-        priceMinor, courierFeeMinor: priceMinor - platformFeeMinor, platformFeeMinor,
-        status: "searching", courierUid: null, pickupPoint, dropoffPoint: null,
-        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      if (!functions) throw new Error("QuickBox delivery services are not configured.");
+      const create = httpsCallable(functions, "createDelivery");
+      const result = await create({
+        item: form.item.trim(), category: form.category,
+        pickupAddress: form.pickup.trim(), dropoffAddress: form.dropoff.trim(),
+        note: form.note.trim(), priceMinor,
+        pickupPoint: { latitude: pickupPoint.latitude, longitude: pickupPoint.longitude },
       });
+      const pins = result.data as { pickupPin: string; dropoffPin: string };
+      setHandoverPins({ pickupPin: pins.pickupPin, dropoffPin: pins.dropoffPin });
       setForm({ item: "", category: "Parcel", pickup: "", dropoff: "", note: "", price: "5.50" });
       setPickupPoint(null);
       setTab("deliveries"); say("Delivery request published.");
@@ -227,25 +231,23 @@ export default function Home() {
     if (!user || !firestore) return;
     setBusyId(item.id); setError("");
     try {
-      await runTransaction(firestore, async (transaction) => {
-        const reference = doc(firestore, "deliveries", item.id);
-        const current = await transaction.get(reference);
-        if (!current.exists() || current.data().status !== "searching" || current.data().courierUid) {
-          throw new Error("This delivery has already been accepted.");
-        }
-        transaction.update(reference, { courierUid: user.uid, status: "accepted", updatedAt: serverTimestamp() });
-      });
+      if (!functions) throw new Error("QuickBox delivery services are not configured.");
+      await httpsCallable(functions, "acceptDelivery")({ deliveryId: item.id });
       say("Delivery accepted. The customer will see the assignment live.");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not accept this delivery."); }
     finally { setBusyId(""); }
   }
 
   async function advance(item: Delivery, status: "collected" | "delivered") {
-    if (!db) return;
+    if (!functions) return;
+    const pin = window.prompt(status === "collected" ? "Enter the customer's collection PIN" : "Enter the customer's delivery PIN");
+    if (!pin) return;
     setBusyId(item.id); setError("");
     try {
-      await updateDoc(doc(db, "deliveries", item.id), { status, updatedAt: serverTimestamp() });
-      say(status === "collected" ? "Collection confirmed." : "Delivery marked complete.");
+      await httpsCallable(functions, "verifyDeliveryHandover")({
+        deliveryId: item.id, phase: status === "collected" ? "pickup" : "dropoff", pin: pin.trim(),
+      });
+      say(status === "collected" ? "Collection PIN verified." : "Delivery PIN verified. Delivery completed.");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not update the delivery."); }
     finally { setBusyId(""); }
   }
@@ -288,8 +290,8 @@ export default function Home() {
   }
 
   async function cancel(item: Delivery) {
-    if (!db) return;
-    try { await deleteDoc(doc(db, "deliveries", item.id)); say("Request cancelled."); }
+    if (!functions) return;
+    try { await httpsCallable(functions, "cancelDelivery")({ deliveryId: item.id }); say("Request cancelled."); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Could not cancel this request."); }
   }
 
@@ -326,7 +328,7 @@ export default function Home() {
   const ownItems = isCourier ? jobs : deliveries;
   return <main className="shell">
     <header className="topbar">
-      <div className="brand"><span className="brandmark"><Box size={21}/></span>quickbox <span className="pill">LIVE MARKETPLACE</span></div>
+      <div className="brand"><span className="brandmark"><Box size={21}/></span>quickbox <span className="pill">MARKETPLACE PREVIEW</span></div>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}><span className="pill">{isCourier ? "COURIER" : "CUSTOMER"}</span><button className="btn outline" onClick={() => { if (auth) void signOut(auth); }}><LogOut size={14}/> Sign out</button></div>
     </header>
     <div className="layout">
@@ -380,7 +382,7 @@ export default function Home() {
         {tab === "wallet" && <section className="panel"><div className="panelhead"><div><div className="paneltitle">{isCourier ? "Earnings & wallet" : "Payments"}</div><div className="small muted" style={{ marginTop: 4 }}>Financial records will be shown here.</div></div><Wallet size={20}/></div><div className="notice">Real payments, courier balances and withdrawals are not enabled yet. The next backend stage will add trusted Cloud Functions and a marketplace payment provider. No real money is collected or paid out at this stage.</div></section>}
 
         {error && <div className="notice" role="alert" style={{ marginTop: 12, borderColor: "#efc6c1", color: "#8b3c32" }}>{error}</div>}
-        <div className="notice" style={{ marginTop: 15, display: "flex", gap: 9, alignItems: "flex-start" }}><ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }}/><span><strong>QuickBox marketplace preview.</strong> Authentication, Firestore delivery tracking and nearby courier matching are connected in this build. Push notifications, handover verification, payments and payouts are not yet enabled.</span></div>
+        <div className="notice" style={{ marginTop: 15, display: "flex", gap: 9, alignItems: "flex-start" }}><ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }}/><span><strong>QuickBox marketplace preview.</strong> Delivery creation, assignment and handover verification run through trusted Firebase Functions. Payments and courier payouts are not enabled.</span></div>
       </section>
     </div>
     {toast && <div className="toast">{toast}</div>}
