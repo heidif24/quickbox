@@ -354,6 +354,8 @@ export default function Home() {
           <Stat label={isCourier ? "Courier status" : "Delivered"} value={isCourier ? (courier?.approved ? (courier.available ? "Online" : "Offline") : "In review") : ownItems.filter((item) => item.status === "delivered").length} icon={<CheckCircle2 size={16}/>}/>
         </div>
 
+        {handoverPins && !isCourier && <div className="notice" style={{ marginTop: 14 }}><strong>Keep your handover PINs private.</strong><div className="small" style={{ marginTop: 6 }}>Collection PIN: <strong>{handoverPins.pickupPin}</strong> · Delivery PIN: <strong>{handoverPins.dropoffPin}</strong>. Give each PIN to the courier only at the matching handover.</div></div>}
+
         {tab === "overview" && !isCourier && <section className="panel">
           <div className="panelhead"><div><div className="paneltitle">Create a delivery</div><div className="small muted" style={{ marginTop: 4 }}>Tell us what needs moving and where it should go.</div></div><span className="tag">About 1 minute</span></div>
           <form className="formgrid" onSubmit={createRequest}>
