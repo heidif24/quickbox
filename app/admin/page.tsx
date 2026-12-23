@@ -2,13 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
-import { collection, onSnapshot, orderBy, query, where } from "firebase/firestore";
+import { collection, limit, onSnapshot, orderBy, query, where } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { ArrowLeft, CheckCircle2, ShieldCheck, Users } from "lucide-react";
 import Link from "next/link";
 import { auth, db, firebaseConfigured, functions } from "@/lib/firebase";
 
-type Delivery = { id: string; item: string; pickupAddress: string; dropoffAddress: string; status: string; priceMinor?: number; courierUid?: string | null; };
+type Delivery = { id: string; item: string; pickupAddress: string; dropoffAddress: string; status: string; priceMinor?: number; paymentStatus?: string; payoutStatus?: string; molliePaymentId?: string; courierUid?: string | null; pickupProofPath?: string; dropoffProofPath?: string; };\ntype SupportTicket = { id: string; uid: string; deliveryId?: string | null; subject: string; message: string; status: string; createdAt?: { toDate?: () => Date }; };
 type Courier = {
   id: string;
   displayName?: string;
@@ -22,7 +22,7 @@ export default function AdminPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState<Courier[]>([]);
-  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
+  const [deliveries, setDeliveries] = useState<Delivery[]>([]);\n  const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [busyUid, setBusyUid] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -56,12 +56,53 @@ export default function AdminPage() {
   useEffect(() => {
     if (!user || !isAdmin || !db) { setDeliveries([]); return; }
     return onSnapshot(
-      query(collection(db, "deliveries"), orderBy("createdAt", "desc")),
-      (snapshot) => setDeliveries(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))
-        .filter((item) => ["searching", "accepted", "collected"].includes(item.status)).slice(0, 50)),
+      query(collection(db, "deliveries"), orderBy("createdAt", "desc"), limit(50)),
+      (snapshot) => setDeliveries(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as Delivery))),
       (reason) => setError(reason.message),
     );
   }, [user, isAdmin]);
+
+  useEffect(() => {
+    if (!user || !isAdmin || !db) { setTickets([]); return; }
+    return onSnapshot(
+      query(collection(db, "supportTickets"), orderBy("createdAt", "desc"), limit(50)),
+      (snapshot) => setTickets(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as SupportTicket))),
+      (reason) => setError(reason.message),
+    );
+  }, [user, isAdmin]);
+
+  async function viewProof(deliveryId: string, phase: "pickup" | "dropoff") {
+    if (!functions) return;
+    try {
+      const result = await httpsCallable(functions, "getDeliveryProofUrl")({ deliveryId, phase });
+      const data = result.data as { url: string };
+      window.open(data.url, "_blank", "noopener,noreferrer");
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not open photo evidence."); }
+  }
+
+  async function refund(delivery: Delivery) {
+    if (!functions) return;
+    const amount = window.prompt(`Refund amount in EUR (maximum €${((delivery.priceMinor ?? 0) / 100).toFixed(2)})`);
+    if (!amount) return;
+    const amountMinor = Math.round(Number(amount) * 100);
+    const reason = window.prompt("Reason for refund");
+    if (!reason) return;
+    try {
+      const result = await httpsCallable(functions, "adminRefundMolliePayment")({
+        deliveryId: delivery.id, refundId: crypto.randomUUID(), amountMinor, reason,
+      });
+      const data = result.data as { status: string };
+      setMessage(`Refund submitted to Mollie (${data.status}).`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not submit refund."); }
+  }
+
+  async function updateTicket(ticketId: string, status: "in_review" | "resolved") {
+    if (!functions) return;
+    try {
+      await httpsCallable(functions, "updateSupportTicket")({ ticketId, status });
+      setMessage(`Support ticket updated: ${status}.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not update support ticket."); }
+  }
 
   async function approve(uid: string) {
     if (!functions) return;
@@ -87,8 +128,20 @@ export default function AdminPage() {
     </header>
     <section className="panel" style={{ marginTop: 28 }}>
       <div className="panelhead"><div><div className="paneltitle">Live delivery operations</div><div className="small muted" style={{ marginTop: 4 }}>Recent requests currently awaiting a courier or in progress.</div></div><span className="tag">{deliveries.length} active</span></div>
-      {deliveries.length === 0 ? <div className="empty">No active deliveries at the moment.</div> : deliveries.map((delivery) => <div className="job" key={delivery.id} style={{ padding: "12px 0", borderBottom: "1px solid #edf1ed" }}>
-        <div className="jobicon"><Users size={18}/></div><div className="jobmain"><div className="jobtitle">{delivery.item}</div><div className="jobroute">{delivery.pickupAddress} → {delivery.dropoffAddress}</div><div className="small muted">QB-{delivery.id.slice(-6).toUpperCase()} · Courier: {delivery.courierUid || "Not assigned"}</div></div><div style={{ textAlign: "right" }}><span className="tag gray">{delivery.status}</span><div className="small muted" style={{ marginTop: 5 }}>{typeof delivery.priceMinor === "number" ? (delivery.priceMinor / 100).toFixed(2) + " EUR" : ""}</div></div>
+      {deliveries.length === 0 ? <div className="empty">No deliveries recorded yet.</div> : deliveries.map((delivery) => <div className="job" key={delivery.id} style={{ padding: "12px 0", borderBottom: "1px solid #edf1ed" }}>
+        <div className="jobicon"><Users size={18}/></div><div className="jobmain"><div className="jobtitle">{delivery.item}</div><div className="jobroute">{delivery.pickupAddress} → {delivery.dropoffAddress}</div><div className="small muted">QB-{delivery.id.slice(-6).toUpperCase()} · Courier: {delivery.courierUid || "Not assigned"} · Payment: {delivery.paymentStatus || "unpaid"} · Payout: {delivery.payoutStatus || "not routed"}</div>
+          <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 8 }}>
+            {delivery.pickupProofPath && <button className="btn outline" onClick={() => viewProof(delivery.id, "pickup")}>Collection photo</button>}
+            {delivery.dropoffProofPath && <button className="btn outline" onClick={() => viewProof(delivery.id, "dropoff")}>Delivery photo</button>}
+            {delivery.paymentStatus === "paid" && delivery.status !== "delivered" && delivery.payoutStatus !== "routed" && <button className="btn outline" onClick={() => refund(delivery)}>Refund</button>}
+          </div>
+        </div><div style={{ textAlign: "right" }}><span className="tag gray">{delivery.status}</span><div className="small muted" style={{ marginTop: 5 }}>{typeof delivery.priceMinor === "number" ? (delivery.priceMinor / 100).toFixed(2) + " EUR" : ""}</div></div>
+      </div>)}
+    </section>
+    <section className="panel" style={{ marginTop: 28 }}>
+      <div className="panelhead"><div><div className="paneltitle">Customer and courier support</div><div className="small muted" style={{ marginTop: 4 }}>Review and resolve support requests.</div></div><span className="tag">{tickets.filter((ticket) => ticket.status !== "resolved").length} open</span></div>
+      {tickets.length === 0 ? <div className="empty">No support tickets have been submitted.</div> : tickets.map((ticket) => <div className="job" key={ticket.id} style={{ padding: "12px 0", borderBottom: "1px solid #edf1ed" }}>
+        <div className="jobicon"><ShieldCheck size={18}/></div><div className="jobmain"><div className="jobtitle">{ticket.subject}</div><div className="jobroute">{ticket.message}</div><div className="small muted">Ticket {ticket.id} · User {ticket.uid} {ticket.deliveryId ? `· Delivery QB-${ticket.deliveryId.slice(-6).toUpperCase()}` : ""}</div></div><div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}><span className="tag gray">{ticket.status}</span>{ticket.status === "open" && <button className="btn outline" onClick={() => updateTicket(ticket.id, "in_review")}>Review</button>}{ticket.status !== "resolved" && <button className="btn primary" onClick={() => updateTicket(ticket.id, "resolved")}>Resolve</button>}</div>
       </div>)}
     </section>
     <section className="panel" style={{ marginTop: 28 }}>
