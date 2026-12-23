@@ -540,12 +540,14 @@ export const createMollieCheckout = onCall({
     return { checkoutUrl: delivery.mollieCheckoutUrl, paymentId: delivery.molliePaymentId };
   }
   if (delivery.status !== "awaiting_payment") throw new HttpsError("failed-precondition", "This delivery is not awaiting payment.");
+  const profileId = MOLLIE_PROFILE_ID.value();
+  if (!profileId.startsWith("pfl_")) throw new HttpsError("failed-precondition", "QuickBox Mollie profile ID is not configured.");
   const amount = { currency: "EUR", value: (Number(delivery.priceMinor) / 100).toFixed(2) };
   const webhookUrl = `https://europe-west1-${process.env.GCLOUD_PROJECT}.cloudfunctions.net/mollieWebhook`;
   const paymentAttempt = Number(delivery.paymentAttempt ?? 0) + 1;
   const payment = await mollieRequest("/payments", "POST", {
     amount,
-    profileId: MOLLIE_PROFILE_ID.value(),
+    profileId,
     description: `QuickBox delivery ${deliveryId.slice(-8)}`,
     redirectUrl: `${QUICKBOX_APP_URL.value()}/?payment=return&deliveryId=${encodeURIComponent(deliveryId)}`,
     webhookUrl,
