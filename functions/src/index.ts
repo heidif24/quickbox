@@ -610,7 +610,10 @@ export const routeCourierAfterDelivery = onDocumentUpdated({
 }, async (event) => {
   const before = event.data?.before.data();
   const after = event.data?.after.data();
-  if (!before || !after || before.status === "delivered" || after.status !== "delivered" || after.paymentStatus !== "paid") return;
+  if (!before || !after || after.status !== "delivered" || after.paymentStatus !== "paid" || after.payoutStatus === "routed") return;
+  const firstCompletion = before.status !== "delivered";
+  const explicitRetry = before.payoutStatus !== "retry_requested" && after.payoutStatus === "retry_requested";
+  if (!firstCompletion && !explicitRetry) return;
   const courierUid = String(after.courierUid ?? "");
   const courierSnap = await db.collection("couriers").doc(courierUid).get();
   const courierData = courierSnap.data() ?? {};
@@ -948,5 +951,15 @@ export const refreshCourierMollieStatus = onCall({
     ...(token.refresh_token ? { mollieRefreshTokenCiphertext: encryptPin(String(token.refresh_token), QUICKBOX_PIN_ENCRYPTION_KEY.value()) } : {}),
     mollieStatusCheckedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
   });
+  if (settlement?.status === "enabled") {
+    const blocked = await db.collection("deliveries").where("courierUid", "==", uid).where("status", "==", "delivered").get();
+    const batch = db.batch();
+    for (const delivery of blocked.docs) {
+      if (delivery.data().paymentStatus === "paid" && delivery.data().payoutStatus !== "routed") {
+        batch.update(delivery.ref, { payoutStatus: "retry_requested", updatedAt: FieldValue.serverTimestamp() });
+      }
+    }
+    if (!blocked.empty) await batch.commit();
+  }
   return { settlementStatus: settlement?.status ?? "pending", requirements: settlement?.requirements ?? [] };
 });
