@@ -162,3 +162,130 @@ export const notifyCourierOfOffer = onDocumentCreated({
     }
   }
 });
+
+
+
+// Trusted delivery lifecycle. Client apps should call these functions instead of
+// writing delivery assignment or completion fields directly.
+import { createHash, randomInt } from "node:crypto";
+
+function pinDigest(pin: string, deliveryId: string, uid: string) {
+  return createHash("sha256").update(`${deliveryId}:${uid}:${pin}`).digest("hex");
+}
+function newPin() { return String(randomInt(0, 1_000_000)).padStart(6, "0"); }
+function requireText(value: unknown, label: string, max = 300) {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > max) {
+    throw new HttpsError("invalid-argument", `${label} is required.`);
+  }
+  return value.trim();
+}
+
+export const createDelivery = onCall({ region: "europe-west1", enforceAppCheck: true }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to create a delivery.");
+  const data = request.data ?? {};
+  const item = requireText(data.item, "Item", 120);
+  const category = requireText(data.category, "Category", 40);
+  const pickupAddress = requireText(data.pickupAddress, "Collection address", 240);
+  const dropoffAddress = requireText(data.dropoffAddress, "Delivery address", 240);
+  const note = typeof data.note === "string" ? data.note.trim().slice(0, 500) : "";
+  const priceMinor = Number(data.priceMinor);
+  if (!Number.isSafeInteger(priceMinor) || priceMinor < 200 || priceMinor > 50_000) {
+    throw new HttpsError("invalid-argument", "The delivery offer must be between €2 and €500.");
+  }
+  const pickupPoint = data.pickupPoint;
+  if (!pickupPoint || typeof pickupPoint.latitude !== "number" || typeof pickupPoint.longitude !== "number"
+    || Math.abs(pickupPoint.latitude) > 90 || Math.abs(pickupPoint.longitude) > 180) {
+    throw new HttpsError("invalid-argument", "A valid collection location is required.");
+  }
+  const platformFeeMinor = Math.round(priceMinor * 0.2);
+  const courierFeeMinor = priceMinor - platformFeeMinor;
+  const pickupPin = newPin();
+  const dropoffPin = newPin();
+  const ref = db.collection("deliveries").doc();
+  await ref.create({
+    customerUid: request.auth.uid, item, category, pickupAddress, dropoffAddress, note,
+    priceMinor, courierFeeMinor, platformFeeMinor, status: "searching", courierUid: null,
+    pickupPoint: new GeoPoint(pickupPoint.latitude, pickupPoint.longitude), dropoffPoint: null,
+    pickupPinHash: pinDigest(pickupPin, ref.id, request.auth.uid),
+    dropoffPinHash: pinDigest(dropoffPin, ref.id, request.auth.uid),
+    createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+    dispatchStatus: "queued",
+  });
+  return { deliveryId: ref.id, pickupPin, dropoffPin, priceMinor, courierFeeMinor, platformFeeMinor };
+});
+
+export const acceptDelivery = onCall({ region: "europe-west1", enforceAppCheck: true }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to accept a delivery.");
+  const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
+  const uid = request.auth.uid;
+  const deliveryRef = db.collection("deliveries").doc(deliveryId);
+  const offerRef = db.collection("deliveryOffers").doc(`${uid}_${deliveryId}`);
+  await db.runTransaction(async (tx) => {
+    const [deliverySnap, offerSnap, courierSnap] = await Promise.all([
+      tx.get(deliveryRef), tx.get(offerRef), tx.get(db.collection("couriers").doc(uid)),
+    ]);
+    if (!deliverySnap.exists) throw new HttpsError("not-found", "Delivery not found.");
+    const courier = courierSnap.data();
+    const offer = offerSnap.data();
+    if (!courier || courier.approved !== true || courier.available !== true) {
+      throw new HttpsError("permission-denied", "An approved, available courier account is required.");
+    }
+    if (!offer || offer.status !== "offered" || !offer.expiresAt || offer.expiresAt.toMillis() <= Date.now()) {
+      throw new HttpsError("deadline-exceeded", "This delivery offer has expired.");
+    }
+    const delivery = deliverySnap.data()!;
+    if (delivery.status !== "searching" || delivery.courierUid) {
+      throw new HttpsError("already-exists", "This delivery has already been assigned.");
+    }
+    tx.update(deliveryRef, { courierUid: uid, status: "accepted", acceptedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+    tx.update(offerRef, { status: "accepted", updatedAt: FieldValue.serverTimestamp() });
+  });
+  return { deliveryId, status: "accepted" };
+});
+
+export const verifyDeliveryHandover = onCall({ region: "europe-west1", enforceAppCheck: true }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
+  const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
+  const phase = request.data?.phase;
+  const pin = requireText(request.data?.pin, "Six-digit handover PIN", 6);
+  if (!/^\\d{6}$/.test(pin) || (phase !== "pickup" && phase !== "dropoff")) {
+    throw new HttpsError("invalid-argument", "Enter the six-digit PIN for the requested handover.");
+  }
+  const uid = request.auth.uid;
+  const ref = db.collection("deliveries").doc(deliveryId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
+    const delivery = snap.data()!;
+    if (delivery.courierUid !== uid) throw new HttpsError("permission-denied", "Only the assigned courier can verify this handover.");
+    const expectedStatus = phase === "pickup" ? "accepted" : "collected";
+    const nextStatus = phase === "pickup" ? "collected" : "delivered";
+    const hashField = phase === "pickup" ? "pickupPinHash" : "dropoffPinHash";
+    if (delivery.status !== expectedStatus) throw new HttpsError("failed-precondition", "This handover is not available at the current delivery stage.");
+    if (delivery[hashField] !== pinDigest(pin, deliveryId, delivery.customerUid)) {
+      throw new HttpsError("permission-denied", "The handover PIN is incorrect.");
+    }
+    tx.update(ref, {
+      status: nextStatus,
+      [phase === "pickup" ? "pickupVerifiedAt" : "deliveredAt"]: FieldValue.serverTimestamp(),
+      [hashField]: FieldValue.delete(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+  return { deliveryId, status: phase === "pickup" ? "collected" : "delivered" };
+});
+
+export const cancelDelivery = onCall({ region: "europe-west1", enforceAppCheck: true }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
+  const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
+  const ref = db.collection("deliveries").doc(deliveryId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
+    const data = snap.data()!;
+    if (data.customerUid !== request.auth!.uid) throw new HttpsError("permission-denied", "Only the customer can cancel this request.");
+    if (data.status !== "searching") throw new HttpsError("failed-precondition", "An assigned delivery cannot be cancelled here.");
+    tx.update(ref, { status: "cancelled", cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+  });
+  return { deliveryId, status: "cancelled" };
+});
