@@ -4,6 +4,7 @@ import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/fire
 import { logger } from "firebase-functions";
 import { getMessaging } from "firebase-admin/messaging";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
+import { onSchedule } from "firebase-functions/v2/scheduler";
 
 initializeApp();
 const db = getFirestore();
@@ -319,4 +320,68 @@ export const mirrorCourierLocationToDeliveries = onDocumentUpdated({
     });
   }
   await batch.commit();
+});
+
+
+/** Expire stale courier offers and fan the still-unassigned request out to the
+ * next nearest available couriers. Runs once per minute via Cloud Scheduler. */
+export const expireAndRedispatchOffers = onSchedule({
+  schedule: "every 1 minutes",
+  region: "europe-west1",
+  timeZone: "Europe/Amsterdam",
+}, async () => {
+  const now = Timestamp.now();
+  const expired = await db.collection("deliveryOffers")
+    .where("status", "==", "offered")
+    .where("expiresAt", "<=", now)
+    .limit(400)
+    .get();
+  if (expired.empty) return;
+  const deliveryIds = new Set<string>();
+  const expiryBatch = db.batch();
+  for (const offer of expired.docs) {
+    expiryBatch.update(offer.ref, { status: "expired", updatedAt: FieldValue.serverTimestamp() });
+    const id = offer.data().deliveryId;
+    if (typeof id === "string") deliveryIds.add(id);
+  }
+  await expiryBatch.commit();
+
+  for (const deliveryId of deliveryIds) {
+    const deliveryRef = db.collection("deliveries").doc(deliveryId);
+    const deliverySnap = await deliveryRef.get();
+    if (!deliverySnap.exists || deliverySnap.data()?.status !== "searching") continue;
+    const delivery = deliverySnap.data()!;
+    if (!(delivery.pickupPoint instanceof GeoPoint)) continue;
+    const [allOffers, couriers] = await Promise.all([
+      db.collection("deliveryOffers").where("deliveryId", "==", deliveryId).get(),
+      db.collection("couriers").where("approved", "==", true).where("available", "==", true).get(),
+    ]);
+    const alreadyOffered = new Set(allOffers.docs.map((offer) => offer.data().courierUid));
+    const candidates = couriers.docs.flatMap((courierDoc) => {
+      if (alreadyOffered.has(courierDoc.id)) return [];
+      const location = courierDoc.data().location;
+      if (!(location instanceof GeoPoint)) return [];
+      const distance = distanceMetres(delivery.pickupPoint as GeoPoint, location);
+      return distance <= RADIUS_METRES ? [{ uid: courierDoc.id, distance }] : [];
+    }).sort((a, b) => a.distance - b.distance).slice(0, MAX_OFFERS);
+    if (candidates.length === 0) {
+      await deliveryRef.update({ dispatchStatus: "no_more_couriers", dispatchUpdatedAt: FieldValue.serverTimestamp() });
+      continue;
+    }
+    const batch = db.batch();
+    for (const candidate of candidates) {
+      batch.create(db.collection("deliveryOffers").doc(`${candidate.uid}_${deliveryId}`), {
+        courierUid: candidate.uid, deliveryId, status: "offered",
+        distanceMetres: Math.round(candidate.distance),
+        createdAt: FieldValue.serverTimestamp(),
+        expiresAt: Timestamp.fromMillis(Date.now() + 120_000),
+      });
+    }
+    batch.update(deliveryRef, {
+      dispatchStatus: "offers_resent",
+      offersSent: FieldValue.increment(candidates.length),
+      dispatchUpdatedAt: FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
+  }
 });
