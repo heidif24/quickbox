@@ -8,7 +8,8 @@ import { ArrowLeft, CheckCircle2, ShieldCheck, Users } from "lucide-react";
 import Link from "next/link";
 import { auth, db, firebaseConfigured, functions } from "@/lib/firebase";
 
-type Delivery = { id: string; item: string; pickupAddress: string; dropoffAddress: string; status: string; priceMinor?: number; courierUid?: string | null; };\ntype Courier = {
+type Delivery = { id: string; item: string; pickupAddress: string; dropoffAddress: string; status: string; priceMinor?: number; courierUid?: string | null; };
+type Courier = {
   id: string;
   displayName?: string;
   vehicleType?: string;
@@ -20,7 +21,8 @@ export default function AdminPage() {
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [ready, setReady] = useState(false);
-  const [pending, setPending] = useState<Courier[]>([]);\n  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
+  const [pending, setPending] = useState<Courier[]>([]);
+  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [busyUid, setBusyUid] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
