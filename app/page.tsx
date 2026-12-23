@@ -23,7 +23,7 @@ type Delivery = {
   id: string; customerUid: string; item: string; category: string;
   pickupAddress: string; dropoffAddress: string; note: string;
   priceMinor: number; courierFeeMinor: number; platformFeeMinor: number;
-  status: Status; courierUid: string | null; createdAt?: { toDate?: () => Date };
+  status: Status; courierUid: string | null; courierLocation?: GeoPoint | null; createdAt?: { toDate?: () => Date };
 };
 type Profile = { uid: string; displayName: string; email: string; role: Role };
 type CourierProfile = { approved: boolean; available: boolean; vehicleType?: string; location?: GeoPoint | null };
@@ -400,5 +400,5 @@ function Empty({ title, text }: { title: string; text: string }) {
 }
 function DeliveryRow({ item, isCourier }: { item: Delivery; isCourier: boolean }) {
   const displayPrice = isCourier ? item.courierFeeMinor : item.priceMinor;
-  return <div className="job"><div className="jobicon"><Package size={18}/></div><div className="jobmain"><div className="jobtitle">{item.item}</div><div className="jobroute">{item.pickupAddress} → {item.dropoffAddress}</div><div style={{ marginTop: 6 }}><span className={"tag " + (item.status === "delivered" ? "" : "gray")}>{statusLabel[item.status]}</span></div></div><div style={{ textAlign: "right" }}><div className="jobprice">{money(displayPrice)}</div><div className="jobroute">QB-{item.id.slice(-6).toUpperCase()}</div></div></div>;
+  return <div className="job"><div className="jobicon"><Package size={18}/></div><div className="jobmain"><div className="jobtitle">{item.item}</div><div className="jobroute">{item.pickupAddress} → {item.dropoffAddress}</div>{!isCourier && item.courierLocation && ["accepted","collected"].includes(item.status) && <a className="jobroute" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${item.courierLocation.latitude},${item.courierLocation.longitude}`}>View courier location ↗</a>}<div style={{ marginTop: 6 }}><span className={"tag " + (item.status === "delivered" ? "" : "gray")}>{statusLabel[item.status]}</span></div></div><div style={{ textAlign: "right" }}><div className="jobprice">{money(displayPrice)}</div><div className="jobroute">QB-{item.id.slice(-6).toUpperCase()}</div></div></div>;
 }
