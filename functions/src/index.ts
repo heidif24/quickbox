@@ -254,7 +254,7 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1" }, async (
   const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
   const phase = request.data?.phase;
   const pin = requireText(request.data?.pin, "Six-digit handover PIN", 6);
-  if (!/^\\d{6}$/.test(pin) || (phase !== "pickup" && phase !== "dropoff")) {
+  if (!/^\d{6}$/.test(pin) || (phase !== "pickup" && phase !== "dropoff")) {
     throw new HttpsError("invalid-argument", "Enter the six-digit PIN for the requested handover.");
   }
   const uid = request.auth.uid;
