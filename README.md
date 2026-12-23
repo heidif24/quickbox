@@ -2,53 +2,89 @@
 
 **Deliveries that move with people.**
 
-QuickBox is a peer-to-peer local delivery marketplace. Customers create delivery requests; approved couriers receive nearby offers, accept jobs, verify collection and delivery with one-time PINs, and share live GPS while a job is active.
+QuickBox is a peer-to-peer local delivery marketplace. Customers pay for a delivery through Mollie's hosted checkout; approved, connected couriers receive nearby offers, accept jobs, verify collection and delivery with one-time PINs and photo evidence, and share live GPS while a job is active.
 
-## Current application capabilities
+## Implemented application capabilities
 
 - Responsive customer and courier workspaces with Firebase email/password authentication.
-- Customer delivery creation and courier acceptance through authenticated callable Cloud Functions.
-- Server-calculated 80/20 offer split (courier share / platform share); the customer’s offer amount is validated server-side.
-- Nearby dispatch to approved, available couriers within 8 km, with push notification support.
-- Two-minute offer expiry and scheduled retry to the next nearby couriers.
-- One-time collection and delivery PINs; only salted-context SHA-256 digests are stored, with a limit on incorrect attempts.
-- Customer-facing courier location updates mirrored onto the assigned delivery; customers can open the current position in a map.
-- Courier approval through Firebase custom claims and the administrator workspace.
-- Firestore and Storage security rules.
+- Server-owned delivery creation, courier assignment, cancellation and handover state transitions.
+- Server-calculated EUR delivery amount split: 80% courier earnings and 20% QuickBox commission.
+- Mollie hosted checkout creation, payment-status retrieval and a webhook that independently fetches the payment from Mollie before marking it paid.
+- Delivery dispatch starts only after the Mollie payment is confirmed.
+- Courier Mollie Connect OAuth flow; the connected Mollie organization ID is stored against the courier profile.
+- Delayed Mollie marketplace routing after delivery completion: courier earnings are routed to the connected courier organization and QuickBox commission is explicitly routed to QuickBox's own organization.
+- One-time collection and delivery PINs, encrypted at rest with AES-256-GCM and hashed for verification. PINs are released only to the customer after payment.
+- Photo evidence required for both handovers and reviewable through time-limited admin links.
+- Nearby dispatch to approved, available, Mollie-connected couriers within 8 km, with push notifications and two-minute offer expiry/retry.
+- Customer-facing courier location updates mirrored onto the active delivery.
+- Customer cancellation automatically requests a full Mollie refund for an unassigned paid delivery.
+- Admin support-ticket handling, delivery monitoring, photo review, and pre-delivery refunds.
+- Server-managed wallet and ledger records.
 
-## Firebase setup and deployment
+## Mollie marketplace model and eligibility
+
+QuickBox uses **Mollie Connect for Marketplaces**, not the Platforms model. QuickBox owns the shopper payment and therefore has first-line responsibility for refunds, disputes and chargebacks. Funds are held in Mollie's marketplace holding balance and are routed after the delivery is completed. Delayed routing requires Mollie to enable split payments and gross settlement for the marketplace account.
+
+Mollie's Marketplace onboarding accepts legal entities only; private individuals cannot be connected sellers. Couriers therefore need an eligible registered business/sole-trader entity and must pass Mollie's KYB checks before they can accept paid work. The courier onboarding UI and backend enforce this gate. A successful OAuth connection alone does not guarantee the seller's settlement capability is enabled; Mollie verification remains authoritative.
+
+Mollie is available to registered businesses based in the EEA, Switzerland or the UK, and requires an eligible bank account. QuickBox's operating company must be established in a supported market and approved by Mollie. A business based only in Nigeria is not eligible for a Mollie account.
+
+## Firebase setup
 
 1. Create a Firebase project and enable Email/Password Authentication.
-2. Create a Cloud Firestore database and enable Firebase Storage.
-3. Register a Firebase Web App and copy the public web configuration from `.env.example` into Vercel environment variables.
-4. Enable Cloud Messaging and create a Web Push VAPID key if browser push notifications are required.
-5. Install Firebase CLI, authenticate a project owner, and select the project: `firebase use --add`.
-6. Set a budget alert and upgrade the Firebase project to Blaze; scheduled functions and production Cloud Functions require billing.
-7. Deploy: `firebase deploy --only firestore:rules,firestore:indexes,storage,functions`.
-8. Configure the Vercel project environment variables and redeploy the production deployment.
-9. Bootstrap the first administrator from a trusted environment with Google Application Default Credentials:
-   `cd functions && QUICKBOX_ADMIN_UID="AUTH_USER_UID" npm run set-admin`.
+2. Create Cloud Firestore and Firebase Storage.
+3. Register a Firebase Web App and configure the six public Firebase variables in Vercel from `.env.example`.
+4. Enable Firebase Cloud Messaging and create a Web Push VAPID key if browser push notifications are required.
+5. Install Firebase CLI, authenticate as a project owner, and select the project with `firebase use --add`.
+6. Upgrade the Firebase project to Blaze and set budget alerts. Cloud Functions, Cloud Scheduler and production storage require billing.
+7. Generate the PIN encryption key: `openssl rand -base64 32`.
+8. Set the server-side Firebase Functions secrets (never put these in Vercel or NEXT_PUBLIC variables):
+   - `MOLLIE_API_KEY` (start with a Mollie test key)
+   - `MOLLIE_CLIENT_ID`
+   - `MOLLIE_CLIENT_SECRET`
+   - `MOLLIE_REDIRECT_URI` (exact deployed `mollieConnectCallback` function URL, also registered in the Mollie OAuth app)
+   - `MOLLIE_ORGANIZATION_ID` (QuickBox marketplace organization ID)
+   - `QUICKBOX_PIN_ENCRYPTION_KEY` (base64-encoded 32-byte key)
+9. Set `QUICKBOX_APP_URL` in `functions/.env.<project-id>` to the verified QuickBox web origin.
+10. In Mollie, register the Connect OAuth app, obtain partner access, request **delayed split payments and gross settlement**, and ensure the marketplace account is approved. Configure the callback URL and enable the marketplace routing features.
+11. Deploy: `firebase deploy --only functions,firestore:rules,firestore:indexes,storage`.
+12. Configure Vercel's public Firebase environment variables and redeploy.
+13. Bootstrap the first administrator from a trusted environment with Google Application Default Credentials:
+    `cd functions && QUICKBOX_ADMIN_UID="AUTH_USER_UID" npm run set-admin`.
 
-Required public Vercel variables are listed in `.env.example`. Never place Firebase Admin service-account credentials or payment secrets in client-side variables or commit them to Git.
+Set each secret using `firebase functions:secrets:set SECRET_NAME`. Do not commit secret values, service-account JSON files, or payment credentials.
 
-## Important trust boundaries
+## Payment lifecycle
 
-- The browser cannot create, assign, cancel or complete delivery documents directly. Authenticated Cloud Functions own those lifecycle mutations.
-- The server calculates the fee split; clients cannot alter the courier share or platform share.
-- Collection and delivery PINs are generated server-side. Only their hashes are persisted.
-- Courier accounts begin unavailable and unapproved. Approval requires an administrator custom claim.
-- Customers read only their own deliveries; couriers read their offers and assigned deliveries.
-- Wallet and ledger records remain server-managed. This release does not collect or transfer real money.
+1. Customer creates a delivery. It remains `awaiting_payment` and is not dispatched.
+2. The customer is redirected to Mollie's hosted checkout.
+3. Mollie calls the webhook. QuickBox retrieves the payment directly from Mollie and verifies its status and delivery metadata.
+4. Only a confirmed `paid` payment changes the delivery to `searching` and triggers courier dispatch.
+5. The courier accepts, collects and delivers, providing the matching customer PIN and photo at each handover.
+6. Once delivery is marked complete, a Cloud Function creates two delayed routes: the courier's 80% share to the connected courier organization, and QuickBox's 20% commission to QuickBox's own organization.
+7. Mollie controls the subsequent settlement from each Mollie balance to its verified bank account. QuickBox does not claim that a routed amount is an instant bank withdrawal.
 
-## Not yet cleared for public launch
+Refunds after funds have been routed or after delivery completion are deliberately blocked from the automated refund button and require manual review. This avoids refunding money without reversing the corresponding marketplace route.
 
-- Payment provider onboarding, marketplace payment collection, webhook signature verification, refunds, chargeback/dispute handling, double-entry ledger, and bank payouts.
-- Photo proof upload and review workflow.
-- Expanded admin operations for delivery intervention, support cases, refunds and payout reconciliation. Photo evidence is captured and stored for each handover, but a dedicated review interface is not yet available.
-- Emulator-based Firestore/Storage rules tests, automated browser end-to-end tests, production monitoring and live device testing.
-- Country-specific legal, consumer-protection, tax, insurance, courier classification and privacy review.
-- Actual Firebase project deployment and Vercel environment configuration must be completed by an authorised project owner.
+## Security boundaries
 
-The payment layer is intentionally not represented as operational. A marketplace payment provider must approve the business model and account, and payout/chargeback responsibility must be agreed before live payment activation.
+- Browser clients cannot create, assign, cancel or complete delivery documents directly.
+- Payment state is verified by fetching the payment from Mollie; a browser redirect is never treated as proof of payment.
+- The browser never receives Mollie API credentials.
+- PIN plaintext is encrypted at rest; the server stores a separate hash for comparison.
+- Firestore wallet, ledger, support, refund and routing records are server-managed.
+- Courier marketplace payout eligibility requires an organization ID returned by Mollie Connect; the client cannot set it.
+- Administrator access uses Firebase custom claims.
+
+## Remaining launch gates
+
+The code integration is not equivalent to a live, approved payment service. Before accepting real money:
+- Mollie must approve QuickBox as a marketplace, enable delayed split payments and gross settlement, and verify the QuickBox business and bank account.
+- Each courier receiving routed earnings must complete eligible registered-business onboarding and Mollie KYB.
+- Firebase project secrets, rules, indexes, Storage and Functions must be deployed.
+- The test-mode end-to-end path must pass, including successful/failed checkout, duplicate webhooks, cancellations, photo handovers, refund and delayed routing.
+- Production monitoring, abuse/rate limits, privacy and retention policy, consumer terms, courier contracts, insurance, tax and country-specific legal review must be completed.
+
+The application intentionally starts with Mollie test credentials. Do not replace them with live credentials until the marketplace account and routing capabilities have been approved.
 
 No Supabase service or dependency is used.
