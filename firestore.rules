@@ -54,23 +54,9 @@ service cloud.firestore {
         || resource.data.courierUid == request.auth.uid
         || (resource.data.status == 'searching' && hasActiveOffer(deliveryId, request.auth.uid))
       );
-      allow update: if signedIn() && (
-        (resource.data.customerUid == request.auth.uid && resource.data.status == 'searching'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['item','category','pickupAddress','dropoffAddress','note','updatedAt']))
-        ||
-        (resource.data.status == 'searching' && resource.data.courierUid == null
-          && courierAvailable(request.auth.uid) && hasActiveOffer(deliveryId, request.auth.uid)
-          && request.resource.data.courierUid == request.auth.uid
-          && request.resource.data.status == 'accepted'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['courierUid','status','updatedAt']))
-        ||
-        (resource.data.courierUid == request.auth.uid
-          && ((resource.data.status == 'accepted' && request.resource.data.status == 'collected')
-            || (resource.data.status == 'collected' && request.resource.data.status == 'delivered'))
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']))
-        || isAdmin()
-      );
-      allow delete: if isAdmin() || (signedIn() && resource.data.customerUid == request.auth.uid && resource.data.status == 'searching');
+      // All delivery creation, assignment, cancellation and handover transitions
+      // are performed by authenticated Cloud Functions using the Admin SDK.
+      allow create, update, delete: if isAdmin();
     }
     match /deviceTokens/{uid} {
       allow read: if isOwner(uid) || isAdmin();
