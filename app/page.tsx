@@ -421,7 +421,11 @@ export default function Home() {
 
   async function cancel(item: Delivery) {
     if (!functions) return;
-    try { await httpsCallable(functions, "cancelDelivery")({ deliveryId: item.id }); say("Request cancelled."); }
+    try {
+      const result = await httpsCallable(functions, "cancelDelivery")({ deliveryId: item.id });
+      const refundStatus = (result.data as { refundStatus?: string | null }).refundStatus;
+      say(refundStatus ? `Request cancelled. Mollie refund status: ${refundStatus}.` : "Request cancelled.");
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Could not cancel this request."); }
   }
 
