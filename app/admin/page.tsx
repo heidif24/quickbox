@@ -8,7 +8,8 @@ import { ArrowLeft, CheckCircle2, ShieldCheck, Users } from "lucide-react";
 import Link from "next/link";
 import { auth, db, firebaseConfigured, functions } from "@/lib/firebase";
 
-type Delivery = { id: string; item: string; pickupAddress: string; dropoffAddress: string; status: string; priceMinor?: number; paymentStatus?: string; payoutStatus?: string; molliePaymentId?: string; courierUid?: string | null; pickupProofPath?: string; dropoffProofPath?: string; };\ntype SupportTicket = { id: string; uid: string; deliveryId?: string | null; subject: string; message: string; status: string; createdAt?: { toDate?: () => Date }; };
+type Delivery = { id: string; item: string; pickupAddress: string; dropoffAddress: string; status: string; priceMinor?: number; paymentStatus?: string; payoutStatus?: string; molliePaymentId?: string; courierUid?: string | null; pickupProofPath?: string; dropoffProofPath?: string; };
+type SupportTicket = { id: string; uid: string; deliveryId?: string | null; subject: string; message: string; status: string; createdAt?: { toDate?: () => Date }; };
 type Courier = {
   id: string;
   displayName?: string;
@@ -22,7 +23,8 @@ export default function AdminPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState<Courier[]>([]);
-  const [deliveries, setDeliveries] = useState<Delivery[]>([]);\n  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [busyUid, setBusyUid] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
