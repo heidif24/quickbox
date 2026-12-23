@@ -191,7 +191,7 @@ function requireText(value: unknown, label: string, max = 300) {
   return value.trim();
 }
 
-export const createDelivery = onCall({ region: "europe-west1" }, async (request) => {
+export const createDelivery = onCall({ region: "europe-west1", secrets: [QUICKBOX_PIN_ENCRYPTION_KEY] }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to create a delivery.");
   const customerProfile = await db.collection("users").doc(request.auth.uid).get();
   if (!customerProfile.exists || customerProfile.data()?.role !== "customer") {
@@ -259,6 +259,14 @@ export const acceptDelivery = onCall({ region: "europe-west1" }, async (request)
     }
     tx.update(deliveryRef, { courierUid: uid, status: "accepted", acceptedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
     tx.update(offerRef, { status: "accepted", updatedAt: FieldValue.serverTimestamp() });
+    tx.update(db.collection("couriers").doc(uid), { available: false, updatedAt: FieldValue.serverTimestamp() });
+    const walletRef = db.collection("wallets").doc(uid);
+    tx.set(walletRef, { pendingMinor: FieldValue.increment(Number(delivery.courierFeeMinor ?? 0)), currency: "EUR", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.create(db.collection("ledger").doc(`${deliveryId}_courier_pending`), {
+      uid, deliveryId, type: "courier_pending", amountMinor: Number(delivery.courierFeeMinor),
+      currency: "EUR", provider: "mollie", providerPaymentId: delivery.molliePaymentId ?? null,
+      createdAt: FieldValue.serverTimestamp(),
+    });
   });
   return { deliveryId, status: "accepted" };
 });
@@ -498,18 +506,19 @@ export const createMollieCheckout = onCall({
   if (delivery.status !== "awaiting_payment") throw new HttpsError("failed-precondition", "This delivery is not awaiting payment.");
   const amount = { currency: "EUR", value: (Number(delivery.priceMinor) / 100).toFixed(2) };
   const webhookUrl = `https://europe-west1-${process.env.GCLOUD_PROJECT}.cloudfunctions.net/mollieWebhook`;
+  const paymentAttempt = Number(delivery.paymentAttempt ?? 0) + 1;
   const payment = await mollieRequest("/payments", "POST", {
     amount,
     description: `QuickBox delivery ${deliveryId.slice(-8)}`,
     redirectUrl: `${QUICKBOX_APP_URL.value()}/?payment=return&deliveryId=${encodeURIComponent(deliveryId)}`,
     webhookUrl,
     metadata: { deliveryId, customerUid: request.auth.uid },
-  }, undefined, `quickbox-checkout-${deliveryId}`);
+  }, undefined, `quickbox-checkout-${deliveryId}-${paymentAttempt}`);
   const checkoutUrl = payment._links?.checkout?.href;
   if (!payment.id || !checkoutUrl) throw new HttpsError("internal", "Mollie did not return a checkout URL.");
   await ref.update({
     molliePaymentId: payment.id, mollieCheckoutUrl: checkoutUrl,
-    paymentStatus: payment.status, paymentMode: payment.mode,
+    paymentStatus: payment.status, paymentMode: payment.mode, paymentAttempt,
     paymentUpdatedAt: FieldValue.serverTimestamp(),
   });
   return { checkoutUrl, paymentId: payment.id };
@@ -519,7 +528,8 @@ export const mollieWebhook = onRequest({
   region: "europe-west1", secrets: [MOLLIE_API_KEY, QUICKBOX_PIN_ENCRYPTION_KEY],
 }, async (req, res) => {
   if (req.method !== "POST") { res.status(405).send("Method not allowed"); return; }
-  const paymentId = String(req.body?.id ?? req.query.id ?? "");
+  const rawForm = req.rawBody ? new URLSearchParams(req.rawBody.toString("utf8")) : null;
+  const paymentId = String(req.body?.id ?? req.query.id ?? rawForm?.get("id") ?? "");
   if (!/^tr_[A-Za-z0-9]+$/.test(paymentId)) { res.status(400).send("Invalid payment ID"); return; }
   try {
     const payment = await mollieRequest(`/payments/${paymentId}`, "GET");
@@ -610,6 +620,7 @@ export const routeCourierAfterDelivery = onDocumentUpdated({
     courierOrganizationId: organizationId, courierAmountMinor: Number(after.courierFeeMinor),
     platformAmountMinor: Number(after.platformFeeMinor), routedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
+  await event.data!.after.ref.update({ payoutStatus: "routed", payoutRoutedAt: FieldValue.serverTimestamp() });
   await db.runTransaction(async (tx) => {
     const walletRef = db.collection("wallets").doc(courierUid);
     tx.set(walletRef, {
@@ -759,4 +770,45 @@ export const adminRefundMolliePayment = onCall({
   await refundRef.set({ providerRefundId: refund.id, status: refund.status, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   await ref.update({ refundStatus: refund.status, refundAmountMinor: FieldValue.increment(amountMinor), updatedAt: FieldValue.serverTimestamp() });
   return { refundId, providerRefundId: refund.id, status: refund.status };
+});
+
+
+export const dispatchPaidDelivery = onDocumentUpdated({
+  document: "deliveries/{deliveryId}", region: "europe-west1",
+}, async (event) => {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  if (!before || !after || before.paymentStatus === "paid" || after.paymentStatus !== "paid"
+    || after.status !== "searching") return;
+  const pickupPoint = after.pickupPoint;
+  if (!(pickupPoint instanceof GeoPoint)) {
+    await event.data!.after.ref.update({ dispatchStatus: "pickup_location_missing", dispatchUpdatedAt: FieldValue.serverTimestamp() });
+    return;
+  }
+  const couriers = await db.collection("couriers")
+    .where("approved", "==", true).where("available", "==", true).get();
+  const nearby = couriers.docs.flatMap((courierDoc) => {
+    const courier = courierDoc.data();
+    if (typeof courier.mollieOrganizationId !== "string" || !courier.mollieOrganizationId.startsWith("org_")) return [];
+    const location = courier.location;
+    if (!(location instanceof GeoPoint)) return [];
+    const distance = distanceMetres(pickupPoint, location);
+    return distance <= RADIUS_METRES ? [{ uid: courierDoc.id, distance }] : [];
+  }).sort((a, b) => a.distance - b.distance).slice(0, MAX_OFFERS);
+  if (nearby.length === 0) {
+    await event.data!.after.ref.update({ dispatchStatus: "no_eligible_connected_couriers", dispatchUpdatedAt: FieldValue.serverTimestamp() });
+    return;
+  }
+  const batch = db.batch();
+  for (const courier of nearby) {
+    batch.create(db.collection("deliveryOffers").doc(`${courier.uid}_${event.params.deliveryId}`), {
+      courierUid: courier.uid, deliveryId: event.params.deliveryId, status: "offered",
+      distanceMetres: Math.round(courier.distance), createdAt: FieldValue.serverTimestamp(),
+      expiresAt: Timestamp.fromMillis(Date.now() + 120_000),
+    });
+  }
+  batch.update(event.data!.after.ref, {
+    dispatchStatus: "offers_sent", offersSent: nearby.length, dispatchUpdatedAt: FieldValue.serverTimestamp(),
+  });
+  await batch.commit();
 });
