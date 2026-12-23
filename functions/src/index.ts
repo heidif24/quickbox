@@ -184,6 +184,10 @@ function requireText(value: unknown, label: string, max = 300) {
 
 export const createDelivery = onCall({ region: "europe-west1" }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to create a delivery.");
+  const customerProfile = await db.collection("users").doc(request.auth.uid).get();
+  if (!customerProfile.exists || customerProfile.data()?.role !== "customer") {
+    throw new HttpsError("permission-denied", "A customer account is required to create a delivery.");
+  }
   const data = request.data ?? {};
   const item = requireText(data.item, "Item", 120);
   const category = requireText(data.category, "Category", 40);
