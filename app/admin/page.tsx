@@ -84,7 +84,7 @@ export default function AdminPage() {
 
   async function refund(delivery: Delivery) {
     if (!functions) return;
-    const amount = window.prompt(`Refund amount in EUR (maximum €${((delivery.priceMinor ?? 0) / 100).toFixed(2)})`);
+    const amount = window.prompt(`Full remaining refund in EUR (maximum €${((delivery.priceMinor ?? 0) / 100).toFixed(2)})`);
     if (!amount) return;
     const amountMinor = Math.round(Number(amount) * 100);
     const reason = window.prompt("Reason for refund");
@@ -135,7 +135,7 @@ export default function AdminPage() {
           <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 8 }}>
             {delivery.pickupProofPath && <button className="btn outline" onClick={() => viewProof(delivery.id, "pickup")}>Collection photo</button>}
             {delivery.dropoffProofPath && <button className="btn outline" onClick={() => viewProof(delivery.id, "dropoff")}>Delivery photo</button>}
-            {delivery.paymentStatus === "paid" && delivery.status !== "delivered" && delivery.payoutStatus !== "routed" && <button className="btn outline" onClick={() => refund(delivery)}>Refund</button>}
+            {delivery.paymentStatus === "paid" && delivery.status === "searching" && !delivery.courierUid && delivery.payoutStatus !== "routed" && <button className="btn outline" onClick={() => refund(delivery)}>Refund</button>}
           </div>
         </div><div style={{ textAlign: "right" }}><span className="tag gray">{delivery.status}</span><div className="small muted" style={{ marginTop: 5 }}>{typeof delivery.priceMinor === "number" ? (delivery.priceMinor / 100).toFixed(2) + " EUR" : ""}</div></div>
       </div>)}
