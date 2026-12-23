@@ -44,7 +44,7 @@ Required public Vercel variables are listed in `.env.example`. Never place Fireb
 
 - Payment provider onboarding, marketplace payment collection, webhook signature verification, refunds, chargeback/dispute handling, double-entry ledger, and bank payouts.
 - Photo proof upload and review workflow.
-- Expanded admin operations for delivery intervention, support cases, refunds and payout reconciliation.
+- Expanded admin operations for delivery intervention, support cases, refunds and payout reconciliation. Photo evidence is captured and stored for each handover, but a dedicated review interface is not yet available.
 - Emulator-based Firestore/Storage rules tests, automated browser end-to-end tests, production monitoring and live device testing.
 - Country-specific legal, consumer-protection, tax, insurance, courier classification and privacy review.
 - Actual Firebase project deployment and Vercel environment configuration must be completed by an authorised project owner.
