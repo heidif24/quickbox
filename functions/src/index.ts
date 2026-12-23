@@ -786,8 +786,9 @@ export const adminRefundMolliePayment = onCall({
   if (!delivery.exists) throw new HttpsError("not-found", "Delivery not found.");
   const data = delivery.data()!;
   if (!data.molliePaymentId || data.paymentStatus !== "paid") throw new HttpsError("failed-precondition", "There is no completed payment to refund.");
-  if (amountMinor > Number(data.priceMinor) - Number(data.refundAmountMinor ?? 0) || data.payoutStatus === "routed" || data.status === "delivered") {
-    throw new HttpsError("failed-precondition", "This refund requires manual review because funds have already been routed or the amount exceeds the payment.");
+  const remainingRefundable = Number(data.priceMinor) - Number(data.refundAmountMinor ?? 0);
+  if (data.status !== "searching" || data.courierUid || data.payoutStatus === "routed" || amountMinor !== remainingRefundable) {
+    throw new HttpsError("failed-precondition", "Automated refunds are limited to the full remaining amount before a courier accepts the job. Other cases require manual review.");
   }
   const refundRef = db.collection("refundRequests").doc(refundId);
   const prior = await refundRef.get();
@@ -797,7 +798,11 @@ export const adminRefundMolliePayment = onCall({
     amount: { currency: "EUR", value: (amountMinor / 100).toFixed(2) }, description: reason,
   }, undefined, `quickbox-refund-${refundId}`);
   await refundRef.set({ providerRefundId: refund.id, status: refund.status, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-  await ref.update({ refundStatus: refund.status, refundAmountMinor: FieldValue.increment(amountMinor), updatedAt: FieldValue.serverTimestamp() });
+  await ref.update({
+    status: "cancelled", refundStatus: refund.status,
+    refundAmountMinor: FieldValue.increment(amountMinor),
+    cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+  });
   await db.collection("ledger").doc(`${refundId}_customer_refund`).create({
     uid: data.customerUid, deliveryId, type: "customer_refund", amountMinor,
     currency: "EUR", provider: "mollie", providerRefundId: refund.id, createdAt: FieldValue.serverTimestamp(),
