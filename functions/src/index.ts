@@ -19,7 +19,7 @@ const MOLLIE_CLIENT_SECRET = defineSecret("MOLLIE_CLIENT_SECRET");
 const MOLLIE_REDIRECT_URI = defineSecret("MOLLIE_REDIRECT_URI");
 const MOLLIE_ORGANIZATION_ID = defineSecret("MOLLIE_ORGANIZATION_ID");
 const QUICKBOX_PIN_ENCRYPTION_KEY = defineSecret("QUICKBOX_PIN_ENCRYPTION_KEY");
-const QUICKBOX_APP_URL = defineString("QUICKBOX_APP_URL");
+const QUICKBOX_APP_URL = defineString("QUICKBOX_APP_URL", { default: "https://quickbox-heidif24.vercel.app" });
 
 function distanceMetres(a: GeoPoint, b: GeoPoint): number {
   const radians = (degrees: number) => degrees * Math.PI / 180;
