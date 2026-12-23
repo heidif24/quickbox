@@ -236,6 +236,8 @@ export const acceptDelivery = onCall({ region: "europe-west1" }, async (request)
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to accept a delivery.");
   const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
   const uid = request.auth.uid;
+  const userProfile = await db.collection("users").doc(uid).get();
+  if (userProfile.data()?.role !== "courier") throw new HttpsError("permission-denied", "Courier account required.");
   const deliveryRef = db.collection("deliveries").doc(deliveryId);
   const offerRef = db.collection("deliveryOffers").doc(`${uid}_${deliveryId}`);
   await db.runTransaction(async (tx) => {
