@@ -88,3 +88,4 @@ The code integration is not equivalent to a live, approved payment service. Befo
 The application intentionally starts with Mollie test credentials. Do not replace them with live credentials until the marketplace account and routing capabilities have been approved.
 
 No Supabase service or dependency is used.
+
