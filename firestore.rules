@@ -52,6 +52,7 @@ service cloud.firestore {
       allow read: if signedIn() && (
         resource.data.customerUid == request.auth.uid
         || resource.data.courierUid == request.auth.uid
+        || isAdmin()
         || (resource.data.status == 'searching' && hasActiveOffer(deliveryId, request.auth.uid))
       );
       // All delivery creation, assignment, cancellation and handover transitions
