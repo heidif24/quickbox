@@ -53,6 +53,7 @@ export const dispatchNewDelivery = onDocumentCreated({ document: "deliveries/{de
   const nearby = courierSnapshot.docs.flatMap((courierDoc) => {
     const courier = courierDoc.data();
     const location = courier.location;
+    if (typeof courier.mollieOrganizationId !== "string" || courier.mollieSettlementStatus !== "enabled") return [];
     if (!(location instanceof GeoPoint)) return [];
     const distance = distanceMetres(pickupPoint, location);
     return distance <= RADIUS_METRES
