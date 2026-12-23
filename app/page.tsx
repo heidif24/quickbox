@@ -27,7 +27,7 @@ type Delivery = {
   status: Status; paymentStatus?: string; payoutStatus?: string; courierUid: string | null; courierLocation?: GeoPoint | null; createdAt?: { toDate?: () => Date };
 };
 type Profile = { uid: string; displayName: string; email: string; role: Role };
-type CourierProfile = { approved: boolean; available: boolean; vehicleType?: string; location?: GeoPoint | null; mollieOrganizationId?: string; businessName?: string; mollieConnectionStatus?: string };
+type CourierProfile = { approved: boolean; available: boolean; vehicleType?: string; location?: GeoPoint | null; mollieOrganizationId?: string; businessName?: string; mollieConnectionStatus?: string; mollieSettlementStatus?: string };
 const money = (minor: number) => new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(minor / 100);
 const statusLabel: Record<Status, string> = {
   searching: "Finding a courier", accepted: "Courier assigned", collected: "On the way",
@@ -55,7 +55,7 @@ export default function Home() {
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [handoverPins, setHandoverPins] = useState<{ deliveryId: string; pickupPin: string | null; dropoffPin: string | null } | null>(null);
   const [businessName, setBusinessName] = useState("");
-  const [businessRegistrationNumber, setBusinessRegistrationNumber] = useState("");
+  const [businessRegistrationNumber, setBusinessRegistrationNumber] = useState("");\n  const [businessRegistered, setBusinessRegistered] = useState(false);
   const [wallet, setWallet] = useState<{ pendingMinor?: number; routedMinor?: number } | null>(null);
   const [supportSubject, setSupportSubject] = useState("");
   const [supportMessage, setSupportMessage] = useState("");
@@ -297,7 +297,7 @@ export default function Home() {
 
   async function toggleAvailability() {
     if (!user || !db || !courier?.approved) return;
-    if (!courier.available && !courier.mollieOrganizationId) { setError("Connect an eligible registered business Mollie account before going online."); return; }
+    if (!courier.available && (!courier.mollieOrganizationId || courier.mollieSettlementStatus !== "enabled")) { setError("Complete Mollie business verification and enable settlements before going online."); return; }
     if (!courier.available && !courier.location) {
       setError("Update your current location before going online."); return;
     }
@@ -364,7 +364,7 @@ export default function Home() {
     try {
       const result = await httpsCallable(functions, "startCourierMollieConnect")({
         businessName: businessName.trim(), registrationNumber: businessRegistrationNumber.trim(),
-        registeredBusiness: true,
+        registeredBusiness: businessRegistered,
       });
       const data = result.data as { authorizationUrl: string };
       window.location.assign(data.authorizationUrl);
@@ -460,7 +460,7 @@ export default function Home() {
 
         {tab === "overview" && isCourier && <section className="panel">
           <div className="panelhead"><div><div className="paneltitle">Your courier status</div><div className="small muted" style={{ marginTop: 4 }}>Your account must be approved before you can go online.</div></div><span className={"tag " + (courier?.approved ? "" : "orange")}>{courier?.approved ? (courier.available ? "Available" : "Offline") : "Approval pending"}</span></div>
-          {!courier?.approved ? <div className="notice">Your courier profile has been created and is awaiting review. You cannot receive or accept jobs until QuickBox approves your account.</div> : <><div className="availability"><div><div style={{ fontSize: 13, fontWeight: 800 }}>{courier.available ? "You are visible to customers" : "You are currently offline"}</div><div className="small muted" style={{ marginTop: 4 }}>Go online when you are ready to accept deliveries.</div></div><button className={"switch " + (courier.available ? "on" : "")} onClick={toggleAvailability} aria-label="Toggle availability"><span/></button></div><div style={{ marginTop: 13, display: "flex", gap: 9, flexWrap: "wrap" }}><button className="btn outline" onClick={updateLocation}><LocateFixed size={14}/> Update my location</button><button className="btn outline" onClick={enableNotifications} disabled={notificationBusy}>{notificationBusy ? "Enabling…" : "Enable job notifications"}</button></div></>}{!courier?.mollieOrganizationId && <div className="notice" style={{ marginTop: 14 }}><strong>Connect your registered courier business with Mollie</strong><p className="small" style={{ margin: "6px 0 10px" }}>Mollie Marketplace requires a registered legal entity. Private individuals cannot be onboarded as marketplace sellers. Complete Mollie's verification to receive routed earnings.</p><div className="formgrid"><Field label="REGISTERED BUSINESS NAME"><input className="control" value={businessName} onChange={(event) => setBusinessName(event.target.value)} placeholder="Registered business name"/></Field><Field label="BUSINESS REGISTRATION NUMBER"><input className="control" value={businessRegistrationNumber} onChange={(event) => setBusinessRegistrationNumber(event.target.value)} placeholder="Chamber of Commerce number"/></Field></div><button className="btn primary" style={{ marginTop: 10 }} disabled={busy || !businessName.trim() || !businessRegistrationNumber.trim()} onClick={connectCourierMollie}>Connect with Mollie <ArrowRight size={13}/></button></div>}
+          {!courier?.approved ? <div className="notice">Your courier profile has been created and is awaiting review. You cannot receive or accept jobs until QuickBox approves your account.</div> : <><div className="availability"><div><div style={{ fontSize: 13, fontWeight: 800 }}>{courier.available ? "You are visible to customers" : "You are currently offline"}</div><div className="small muted" style={{ marginTop: 4 }}>Go online when you are ready to accept deliveries.</div></div><button className={"switch " + (courier.available ? "on" : "")} onClick={toggleAvailability} aria-label="Toggle availability"><span/></button></div><div style={{ marginTop: 13, display: "flex", gap: 9, flexWrap: "wrap" }}><button className="btn outline" onClick={updateLocation}><LocateFixed size={14}/> Update my location</button><button className="btn outline" onClick={enableNotifications} disabled={notificationBusy}>{notificationBusy ? "Enabling…" : "Enable job notifications"}</button></div></>}{courier?.mollieOrganizationId && <div className="notice" style={{ marginTop: 14 }}>Mollie connected · settlements: <strong>{courier.mollieSettlementStatus || "pending verification"}</strong>. You can go online once settlements are enabled.</div>}{!courier?.mollieOrganizationId && <div className="notice" style={{ marginTop: 14 }}><strong>Connect your registered courier business with Mollie</strong><p className="small" style={{ margin: "6px 0 10px" }}>Mollie Marketplace requires a registered legal entity. Private individuals cannot be onboarded as marketplace sellers. Complete Mollie's verification to receive routed earnings.</p><div className="formgrid"><Field label="REGISTERED BUSINESS NAME"><input className="control" value={businessName} onChange={(event) => setBusinessName(event.target.value)} placeholder="Registered business name"/></Field><Field label="BUSINESS REGISTRATION NUMBER"><input className="control" value={businessRegistrationNumber} onChange={(event) => setBusinessRegistrationNumber(event.target.value)} placeholder="Chamber of Commerce number"/></Field></div><label className="small" style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 10 }}><input type="checkbox" checked={businessRegistered} onChange={(event) => setBusinessRegistered(event.target.checked)}/> I confirm that these details belong to my registered business or sole-trader entity.</label><button className="btn primary" style={{ marginTop: 10 }} disabled={busy || !businessRegistered || !businessName.trim() || !businessRegistrationNumber.trim()} onClick={connectCourierMollie}>Connect with Mollie <ArrowRight size={13}/></button></div>}
         </section>}
 
         {(tab === "overview" || tab === "deliveries") && <section className="panel">
