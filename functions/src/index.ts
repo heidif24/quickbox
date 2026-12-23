@@ -3,6 +3,7 @@ import { FieldValue, GeoPoint, Timestamp, getFirestore } from "firebase-admin/fi
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { logger } from "firebase-functions";
 import { getMessaging } from "firebase-admin/messaging";
+import { getStorage } from "firebase-admin/storage";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 
@@ -253,6 +254,19 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1", enforceAp
     throw new HttpsError("invalid-argument", "Enter the six-digit PIN for the requested handover.");
   }
   const uid = request.auth.uid;
+  const proofPath = requireText(request.data?.proofPath, "Photo proof path", 500);
+  const phaseName = phase === "pickup" ? "pickup" : "dropoff";
+  const expectedPrefix = `deliveryProofs/${deliveryId}/${phaseName}/`;
+  if (!proofPath.startsWith(expectedPrefix)) throw new HttpsError("invalid-argument", "The proof photo path is invalid.");
+  const proofFile = getStorage().bucket().file(proofPath);
+  let proofMetadata;
+  try { [proofMetadata] = await proofFile.getMetadata(); }
+  catch { throw new HttpsError("failed-precondition", "Upload the handover photo before verifying the PIN."); }
+  const custom = proofMetadata.metadata ?? {};
+  if (custom.uid !== uid || custom.deliveryId !== deliveryId || custom.phase !== phaseName
+    || !String(proofMetadata.contentType ?? "").startsWith("image/") || Number(proofMetadata.size ?? 0) > 10 * 1024 * 1024) {
+    throw new HttpsError("permission-denied", "The uploaded proof photo does not match this handover.");
+  }
   const ref = db.collection("deliveries").doc(deliveryId);
   const pinIsValid = await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -274,6 +288,7 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1", enforceAp
       [phase === "pickup" ? "pickupVerifiedAt" : "deliveredAt"]: FieldValue.serverTimestamp(),
       [hashField]: FieldValue.delete(),
       [attemptsField]: FieldValue.delete(),
+      [phase === "pickup" ? "pickupProofPath" : "dropoffProofPath"]: proofPath,
       updatedAt: FieldValue.serverTimestamp(),
     });
     return true;
