@@ -60,6 +60,7 @@ export default function Home() {
   const [wallet, setWallet] = useState<{ pendingMinor?: number; routedMinor?: number } | null>(null);
   const [supportSubject, setSupportSubject] = useState("");
   const [supportMessage, setSupportMessage] = useState("");
+  const hasActiveAssignment = assigned.some((item) => item.status === "accepted" || item.status === "collected");
 
   useEffect(() => {
     if (!auth) { setAuthReady(true); return; }
@@ -134,7 +135,7 @@ export default function Home() {
   }, [user, profile, courier?.approved, courier?.available]);
 
   useEffect(() => {
-    if (!user || profile?.role !== "courier" || !courier?.approved || !courier.available || !db) return;
+    if (!user || profile?.role !== "courier" || !courier?.approved || (!courier.available && !hasActiveAssignment) || !db) return;
     if (!navigator.geolocation) {
       setError("This browser does not support live courier location.");
       return;
@@ -160,7 +161,7 @@ export default function Home() {
       enableHighAccuracy: true, maximumAge: 10_000, timeout: 15_000,
     });
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [user, profile?.role, courier?.approved, courier?.available]);
+  }, [user, profile?.role, courier?.approved, courier?.available, hasActiveAssignment]);
 
 
   useEffect(() => {
