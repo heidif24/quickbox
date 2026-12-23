@@ -19,19 +19,19 @@ import { ref as storageRef, uploadBytes } from "firebase/storage";
 import { enableCourierNotifications } from "@/lib/notifications";
 
 type Role = "customer" | "courier";
-type Status = "searching" | "accepted" | "collected" | "delivered" | "cancelled";
+type Status = "awaiting_payment" | "searching" | "accepted" | "collected" | "delivered" | "cancelled";
 type Delivery = {
   id: string; customerUid: string; item: string; category: string;
   pickupAddress: string; dropoffAddress: string; note: string;
   priceMinor: number; courierFeeMinor: number; platformFeeMinor: number;
-  status: Status; courierUid: string | null; courierLocation?: GeoPoint | null; createdAt?: { toDate?: () => Date };
+  status: Status; paymentStatus?: string; payoutStatus?: string; courierUid: string | null; courierLocation?: GeoPoint | null; createdAt?: { toDate?: () => Date };
 };
 type Profile = { uid: string; displayName: string; email: string; role: Role };
-type CourierProfile = { approved: boolean; available: boolean; vehicleType?: string; location?: GeoPoint | null };
+type CourierProfile = { approved: boolean; available: boolean; vehicleType?: string; location?: GeoPoint | null; mollieOrganizationId?: string; businessName?: string; mollieConnectionStatus?: string };
 const money = (minor: number) => new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(minor / 100);
 const statusLabel: Record<Status, string> = {
   searching: "Finding a courier", accepted: "Courier assigned", collected: "On the way",
-  delivered: "Delivered", cancelled: "Cancelled",
+  delivered: "Delivered", cancelled: "Cancelled", awaiting_payment: "Awaiting payment",
 };
 
 export default function Home() {
@@ -53,7 +53,12 @@ export default function Home() {
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
   const [notificationBusy, setNotificationBusy] = useState(false);
-  const [handoverPins, setHandoverPins] = useState<{ pickupPin: string; dropoffPin: string } | null>(null);
+  const [handoverPins, setHandoverPins] = useState<{ deliveryId: string; pickupPin: string | null; dropoffPin: string | null } | null>(null);
+  const [businessName, setBusinessName] = useState("");
+  const [businessRegistrationNumber, setBusinessRegistrationNumber] = useState("");
+  const [wallet, setWallet] = useState<{ pendingMinor?: number; routedMinor?: number } | null>(null);
+  const [supportSubject, setSupportSubject] = useState("");
+  const [supportMessage, setSupportMessage] = useState("");
 
   useEffect(() => {
     if (!auth) { setAuthReady(true); return; }
@@ -82,6 +87,12 @@ export default function Home() {
     return onSnapshot(doc(db, "couriers", user.uid), (snap) => {
       setCourier(snap.exists() ? snap.data() as CourierProfile : null);
     }, (reason) => setError(reason.message));
+  }, [user, profile?.role]);
+
+
+  useEffect(() => {
+    if (!user || profile?.role !== "courier" || !db) { setWallet(null); return; }
+    return onSnapshot(doc(db, "wallets", user.uid), (snap) => setWallet(snap.exists() ? snap.data() as { pendingMinor?: number; routedMinor?: number } : null));
   }, [user, profile?.role]);
 
   useEffect(() => {
@@ -143,6 +154,26 @@ export default function Home() {
     });
     return () => navigator.geolocation.clearWatch(watchId);
   }, [user, profile?.role, courier?.approved, courier?.available]);
+
+
+  useEffect(() => {
+    if (!user || !functions) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("payment") !== "return") return;
+    const deliveryId = params.get("deliveryId");
+    if (!deliveryId) return;
+    window.history.replaceState({}, "", window.location.pathname);
+    void (async () => {
+      try {
+        const refresh = await httpsCallable(functions, "refreshDeliveryPayment")({ deliveryId });
+        const status = (refresh.data as { status: string }).status;
+        if (status !== "paid") { setError(`Payment is currently ${status}. Refresh the delivery list shortly to check again.`); return; }
+        const pins = await httpsCallable(functions, "getHandoverPins")({ deliveryId });
+        setHandoverPins({ deliveryId, ...(pins.data as { pickupPin: string | null; dropoffPin: string | null }) });
+        setTab("deliveries"); say("Payment confirmed. Your handover PINs are ready.");
+      } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not verify the payment return."); }
+    })();
+  }, [user]);
 
   useEffect(() => {
     if (!toast) return;
@@ -219,11 +250,12 @@ export default function Home() {
         note: form.note.trim(), priceMinor,
         pickupPoint: { latitude: pickupPoint.latitude, longitude: pickupPoint.longitude },
       });
-      const pins = result.data as { pickupPin: string; dropoffPin: string };
-      setHandoverPins({ pickupPin: pins.pickupPin, dropoffPin: pins.dropoffPin });
-      setForm({ item: "", category: "Parcel", pickup: "", dropoff: "", note: "", price: "5.50" });
-      setPickupPoint(null);
-      setTab("deliveries"); say("Delivery request published.");
+      const created = result.data as { deliveryId: string };
+      const checkout = await httpsCallable(functions, "createMollieCheckout")({ deliveryId: created.deliveryId });
+      const checkoutData = checkout.data as { checkoutUrl?: string; paid?: boolean };
+      if (!checkoutData.checkoutUrl) throw new Error("Mollie did not return a checkout URL.");
+      window.location.assign(checkoutData.checkoutUrl);
+      return;
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not create the request."); }
     finally { setBusy(false); }
   }
@@ -260,6 +292,7 @@ export default function Home() {
 
   async function toggleAvailability() {
     if (!user || !db || !courier?.approved) return;
+    if (!courier.available && !courier.mollieOrganizationId) { setError("Connect an eligible registered business Mollie account before going online."); return; }
     if (!courier.available && !courier.location) {
       setError("Update your current location before going online."); return;
     }
@@ -293,6 +326,56 @@ export default function Home() {
         say("Your current location has been updated.");
       } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not update location."); }
     }, () => setError("Location permission was not granted."), { enableHighAccuracy: true, timeout: 12000 });
+  }
+
+
+  async function payDelivery(deliveryId: string) {
+    if (!functions) return;
+    setBusyId(deliveryId); setError("");
+    try {
+      const result = await httpsCallable(functions, "createMollieCheckout")({ deliveryId });
+      const data = result.data as { checkoutUrl?: string; paid?: boolean };
+      if (data.checkoutUrl) window.location.assign(data.checkoutUrl);
+      else if (data.paid) {
+        await httpsCallable(functions, "refreshDeliveryPayment")({ deliveryId });
+        const pins = await httpsCallable(functions, "getHandoverPins")({ deliveryId });
+        setHandoverPins({ deliveryId, ...(pins.data as { pickupPin: string | null; dropoffPin: string | null }) });
+      }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not start payment."); }
+    finally { setBusyId(""); }
+  }
+
+  async function revealPins(deliveryId: string) {
+    if (!functions) return;
+    try {
+      const result = await httpsCallable(functions, "getHandoverPins")({ deliveryId });
+      setHandoverPins({ deliveryId, ...(result.data as { pickupPin: string | null; dropoffPin: string | null }) });
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not retrieve handover PINs."); }
+  }
+
+  async function connectCourierMollie() {
+    if (!functions) return;
+    setBusy(true); setError("");
+    try {
+      const result = await httpsCallable(functions, "startCourierMollieConnect")({
+        businessName: businessName.trim(), registrationNumber: businessRegistrationNumber.trim(),
+        registeredBusiness: true,
+      });
+      const data = result.data as { authorizationUrl: string };
+      window.location.assign(data.authorizationUrl);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not start Mollie onboarding."); }
+    finally { setBusy(false); }
+  }
+
+  async function submitSupportTicket() {
+    if (!functions) return;
+    setBusy(true); setError("");
+    try {
+      await httpsCallable(functions, "createSupportTicket")({ subject: supportSubject.trim(), message: supportMessage.trim() });
+      setSupportSubject(""); setSupportMessage("");
+      say("Your support request has been sent.");
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not send your support request."); }
+    finally { setBusy(false); }
   }
 
   async function cancel(item: Delivery) {
@@ -355,7 +438,7 @@ export default function Home() {
           <Stat label={isCourier ? "Courier status" : "Delivered"} value={isCourier ? (courier?.approved ? (courier.available ? "Online" : "Offline") : "In review") : ownItems.filter((item) => item.status === "delivered").length} icon={<CheckCircle2 size={16}/>}/>
         </div>
 
-        {handoverPins && !isCourier && <div className="notice" style={{ marginTop: 14 }}><strong>Keep your handover PINs private.</strong><div className="small" style={{ marginTop: 6 }}>Collection PIN: <strong>{handoverPins.pickupPin}</strong> · Delivery PIN: <strong>{handoverPins.dropoffPin}</strong>. Give each PIN to the courier only at the matching handover.</div></div>}
+        {handoverPins && !isCourier && <div className="notice" style={{ marginTop: 14 }}><strong>Keep your handover PINs private.</strong><div className="small" style={{ marginTop: 6 }}>{handoverPins.pickupPin ? <>Collection PIN: <strong>{handoverPins.pickupPin}</strong></> : "Collection PIN already verified."} {handoverPins.dropoffPin ? <>· Delivery PIN: <strong>{handoverPins.dropoffPin}</strong></> : "Delivery PIN already verified."} Give each PIN to the courier only at the matching handover.</div></div>}
 
         {tab === "overview" && !isCourier && <section className="panel">
           <div className="panelhead"><div><div className="paneltitle">Create a delivery</div><div className="small muted" style={{ marginTop: 4 }}>Tell us what needs moving and where it should go.</div></div><span className="tag">About 1 minute</span></div>
@@ -366,13 +449,13 @@ export default function Home() {
             <Field label="DELIVERY ADDRESS"><input className="control" required placeholder="Where should it go?" value={form.dropoff} onChange={(event) => setForm({ ...form, dropoff: event.target.value })}/></Field>
             <Field label="NOTE FOR COURIER (OPTIONAL)"><input className="control" placeholder="Size, access instructions, handling…" value={form.note} onChange={(event) => setForm({ ...form, note: event.target.value })}/></Field>
             <Field label="DELIVERY PRICE (€)"><input className="control" type="number" min="2" step=".5" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })}/></Field>
-            <div className="full" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}><div className="small muted">Courier share: 80% · QuickBox fee: 20%. Prices are illustrative until checkout is connected.</div><button className="btn primary" type="submit" disabled={busy}><Plus size={15}/> Publish request <ArrowRight size={15}/></button></div>
+            <div className="full" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}><div className="small muted">Courier share: 80% · QuickBox fee: 20%. Secure checkout is provided by Mollie. Delivery requests are dispatched after payment is confirmed.</div><button className="btn primary" type="submit" disabled={busy}><Plus size={15}/> Publish request <ArrowRight size={15}/></button></div>
           </form>
         </section>}
 
         {tab === "overview" && isCourier && <section className="panel">
           <div className="panelhead"><div><div className="paneltitle">Your courier status</div><div className="small muted" style={{ marginTop: 4 }}>Your account must be approved before you can go online.</div></div><span className={"tag " + (courier?.approved ? "" : "orange")}>{courier?.approved ? (courier.available ? "Available" : "Offline") : "Approval pending"}</span></div>
-          {!courier?.approved ? <div className="notice">Your courier profile has been created and is awaiting review. You cannot receive or accept jobs until QuickBox approves your account.</div> : <><div className="availability"><div><div style={{ fontSize: 13, fontWeight: 800 }}>{courier.available ? "You are visible to customers" : "You are currently offline"}</div><div className="small muted" style={{ marginTop: 4 }}>Go online when you are ready to accept deliveries.</div></div><button className={"switch " + (courier.available ? "on" : "")} onClick={toggleAvailability} aria-label="Toggle availability"><span/></button></div><div style={{ marginTop: 13, display: "flex", gap: 9, flexWrap: "wrap" }}><button className="btn outline" onClick={updateLocation}><LocateFixed size={14}/> Update my location</button><button className="btn outline" onClick={enableNotifications} disabled={notificationBusy}>{notificationBusy ? "Enabling…" : "Enable job notifications"}</button></div></>}
+          {!courier?.approved ? <div className="notice">Your courier profile has been created and is awaiting review. You cannot receive or accept jobs until QuickBox approves your account.</div> : <><div className="availability"><div><div style={{ fontSize: 13, fontWeight: 800 }}>{courier.available ? "You are visible to customers" : "You are currently offline"}</div><div className="small muted" style={{ marginTop: 4 }}>Go online when you are ready to accept deliveries.</div></div><button className={"switch " + (courier.available ? "on" : "")} onClick={toggleAvailability} aria-label="Toggle availability"><span/></button></div><div style={{ marginTop: 13, display: "flex", gap: 9, flexWrap: "wrap" }}><button className="btn outline" onClick={updateLocation}><LocateFixed size={14}/> Update my location</button><button className="btn outline" onClick={enableNotifications} disabled={notificationBusy}>{notificationBusy ? "Enabling…" : "Enable job notifications"}</button></div></>}{!courier?.mollieOrganizationId && <div className="notice" style={{ marginTop: 14 }}><strong>Connect your registered courier business with Mollie</strong><p className="small" style={{ margin: "6px 0 10px" }}>Mollie Marketplace requires a registered legal entity. Private individuals cannot be onboarded as marketplace sellers. Complete Mollie's verification to receive routed earnings.</p><div className="formgrid"><Field label="REGISTERED BUSINESS NAME"><input className="control" value={businessName} onChange={(event) => setBusinessName(event.target.value)} placeholder="Registered business name"/></Field><Field label="BUSINESS REGISTRATION NUMBER"><input className="control" value={businessRegistrationNumber} onChange={(event) => setBusinessRegistrationNumber(event.target.value)} placeholder="Chamber of Commerce number"/></Field></div><button className="btn primary" style={{ marginTop: 10 }} disabled={busy || !businessName.trim() || !businessRegistrationNumber.trim()} onClick={connectCourierMollie}>Connect with Mollie <ArrowRight size={13}/></button></div>}
         </section>}
 
         {(tab === "overview" || tab === "deliveries") && <section className="panel">
@@ -383,14 +466,17 @@ export default function Home() {
               {isCourier && item.status === "searching" && <button className="btn primary" style={{ marginTop: 9 }} disabled={!courier?.approved || !courier.available || busyId === item.id} onClick={() => accept(item)}>{busyId === item.id ? "Accepting…" : "Accept delivery"} <ArrowRight size={13}/></button>}
               {isCourier && item.courierUid === user.uid && item.status === "accepted" && <label className="btn primary" style={{ marginTop: 9, cursor: "pointer" }}>Verify collection + photo <input type="file" accept="image/*" capture="environment" hidden disabled={busyId === item.id} onChange={(event) => { const file = event.target.files?.[0]; if (file) void advance(item, "collected", file); event.currentTarget.value = ""; }}/><CheckCircle2 size={14}/></label>}
               {isCourier && item.courierUid === user.uid && item.status === "collected" && <label className="btn dark" style={{ marginTop: 9, cursor: "pointer" }}>Verify delivery + photo <input type="file" accept="image/*" capture="environment" hidden disabled={busyId === item.id} onChange={(event) => { const file = event.target.files?.[0]; if (file) void advance(item, "delivered", file); event.currentTarget.value = ""; }}/><CheckCircle2 size={14}/></label>}
+              {!isCourier && item.status === "awaiting_payment" && <button className="btn primary" style={{ marginTop: 9 }} disabled={busyId === item.id} onClick={() => payDelivery(item.id)}>{busyId === item.id ? "Opening checkout…" : "Pay securely with Mollie"}</button>}
+              {!isCourier && item.paymentStatus === "paid" && ["searching","accepted","collected"].includes(item.status) && <button className="btn outline" style={{ marginTop: 9 }} onClick={() => revealPins(item.id)}>View handover PINs</button>}
               {!isCourier && item.status === "searching" && <button className="btn outline" style={{ marginTop: 9 }} onClick={() => cancel(item)}>Cancel request</button>}
             </div>)}
         </section>}
 
-        {tab === "wallet" && <section className="panel"><div className="panelhead"><div><div className="paneltitle">{isCourier ? "Earnings & wallet" : "Payments"}</div><div className="small muted" style={{ marginTop: 4 }}>Financial records will be shown here.</div></div><Wallet size={20}/></div><div className="notice">Real payments, courier balances and withdrawals are not enabled yet. The next backend stage will add trusted Cloud Functions and a marketplace payment provider. No real money is collected or paid out at this stage.</div></section>}
+        {tab === "wallet" && <section className="panel"><div className="panelhead"><div><div className="paneltitle">{isCourier ? "Earnings & wallet" : "Payments"}</div><div className="small muted" style={{ marginTop: 4 }}>Mollie marketplace payment records.</div></div><Wallet size={20}/></div>{isCourier ? <div className="stats"><Stat label="PENDING DELIVERY" value={money(wallet?.pendingMinor ?? 0)} icon={<Wallet size={16}/>} /><Stat label="ROUTED TO MOLLIE" value={money(wallet?.routedMinor ?? 0)} icon={<CheckCircle2 size={16}/>} /></div> : <div className="notice">Customer payments are collected through Mollie's hosted checkout. Payment status and refunds are handled by QuickBox support.</div>}<p className="small muted" style={{ marginTop: 12 }}>“Routed to Mollie” means the amount has been transferred to your connected Mollie balance. Your bank settlement follows Mollie's payout schedule; it is not an instant QuickBox withdrawal.</p></section>}
 
+        {tab === "overview" && <section className="panel"><div className="panelhead"><div><div className="paneltitle">QuickBox support</div><div className="small muted" style={{ marginTop: 4 }}>Send a question about an order or your account.</div></div><ShieldCheck size={18}/></div><div className="formgrid"><Field label="SUBJECT"><input className="control" value={supportSubject} onChange={(event) => setSupportSubject(event.target.value)} placeholder="What do you need help with?"/></Field><Field label="MESSAGE"><textarea className="control" rows={3} value={supportMessage} onChange={(event) => setSupportMessage(event.target.value)} placeholder="Describe the issue…"/></Field></div><button className="btn outline" style={{ marginTop: 10 }} disabled={busy || !supportSubject.trim() || !supportMessage.trim()} onClick={submitSupportTicket}>Send support request</button></section>}
         {error && <div className="notice" role="alert" style={{ marginTop: 12, borderColor: "#efc6c1", color: "#8b3c32" }}>{error}</div>}
-        <div className="notice" style={{ marginTop: 15, display: "flex", gap: 9, alignItems: "flex-start" }}><ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }}/><span><strong>QuickBox marketplace preview.</strong> Delivery creation, assignment and handover verification run through trusted Firebase Functions. Payments and courier payouts are not enabled.</span></div>
+        <div className="notice" style={{ marginTop: 15, display: "flex", gap: 9, alignItems: "flex-start" }}><ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }}/><span><strong>QuickBox marketplace preview.</strong> Delivery creation, assignment and handover verification run through trusted Firebase Functions. Mollie checkout and delivery-linked routing are integrated; live processing remains disabled until the Mollie marketplace account is approved and configured.</span></div>
       </section>
     </div>
     {toast && <div className="toast">{toast}</div>}
