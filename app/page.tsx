@@ -65,6 +65,7 @@ export default function Home() {
       setCourier(null);
       setDeliveries([]);
       setAssigned([]);
+      setHandoverPins(null);
     });
   }, []);
 
