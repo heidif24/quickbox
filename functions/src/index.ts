@@ -526,7 +526,7 @@ export const getHandoverPins = onCall({
 });
 
 export const createMollieCheckout = onCall({
-  region: "europe-west1", secrets: [MOLLIE_API_KEY],
+  region: "europe-west1", secrets: [MOLLIE_API_KEY, MOLLIE_PROFILE_ID],
 }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
   const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
@@ -545,6 +545,7 @@ export const createMollieCheckout = onCall({
   const paymentAttempt = Number(delivery.paymentAttempt ?? 0) + 1;
   const payment = await mollieRequest("/payments", "POST", {
     amount,
+    profileId: MOLLIE_PROFILE_ID.value(),
     description: `QuickBox delivery ${deliveryId.slice(-8)}`,
     redirectUrl: `${QUICKBOX_APP_URL.value()}/?payment=return&deliveryId=${encodeURIComponent(deliveryId)}`,
     webhookUrl,
