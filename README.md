@@ -29,6 +29,8 @@ Mollie's Marketplace onboarding accepts legal entities only; private individuals
 
 Mollie is available to registered businesses based in the EEA, Switzerland or the UK, and requires an eligible bank account. QuickBox's operating company must be established in a supported market and approved by Mollie. A business based only in Nigeria is not eligible for a Mollie account.
 
+See [docs/LAUNCH_CHECKLIST.md](docs/LAUNCH_CHECKLIST.md) for the deployment, payment and test-mode acceptance checklist.
+
 ## Firebase setup
 
 1. Create a Firebase project and enable Email/Password Authentication.
