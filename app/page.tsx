@@ -536,5 +536,13 @@ function Empty({ title, text }: { title: string; text: string }) {
 }
 function DeliveryRow({ item, isCourier }: { item: Delivery; isCourier: boolean }) {
   const displayPrice = isCourier ? item.courierFeeMinor : item.priceMinor;
-  return <div className="job"><div className="jobicon"><Package size={18}/></div><div className="jobmain"><div className="jobtitle">{item.item}</div><div className="jobroute">{item.pickupAddress} → {item.dropoffAddress}</div>{!isCourier && item.courierLocation && ["accepted","collected"].includes(item.status) && <a className="jobroute" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${item.courierLocation.latitude},${item.courierLocation.longitude}`}>View courier location ↗</a>}<div style={{ marginTop: 6 }}><span className={"tag " + (item.status === "delivered" ? "" : "gray")}>{statusLabel[item.status]}</span></div></div><div style={{ textAlign: "right" }}><div className="jobprice">{money(displayPrice)}</div><div className="jobroute">QB-{item.id.slice(-6).toUpperCase()}</div></div></div>;
+  const location = !isCourier && item.courierLocation && ["accepted", "collected"].includes(item.status)
+    ? item.courierLocation : null;
+  const mapUrl = location
+    ? `https://www.openstreetmap.org/export/embed.html?bbox=${location.longitude - 0.006},${location.latitude - 0.004},${location.longitude + 0.006},${location.latitude + 0.004}&layer=mapnik&marker=${location.latitude},${location.longitude}`
+    : "";
+  return <div>
+    <div className="job"><div className="jobicon"><Package size={18}/></div><div className="jobmain"><div className="jobtitle">{item.item}</div><div className="jobroute">{item.pickupAddress} → {item.dropoffAddress}</div>{location && <a className="jobroute" target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${location.latitude}&mlon=${location.longitude}#map=16/${location.latitude}/${location.longitude}`}>Open live courier position ↗</a>}<div style={{ marginTop: 6 }}><span className={"tag " + (item.status === "delivered" ? "" : "gray")}>{statusLabel[item.status]}</span></div></div><div style={{ textAlign: "right" }}><div className="jobprice">{money(displayPrice)}</div><div className="jobroute">QB-{item.id.slice(-6).toUpperCase()}</div></div></div>
+    {location && <div style={{ margin: "0 0 12px 48px", borderRadius: 12, overflow: "hidden", border: "1px solid #e7ece8" }}><iframe title="Live courier location" src={mapUrl} loading="lazy" referrerPolicy="no-referrer" style={{ width: "100%", height: 190, border: 0, display: "block" }}/><div className="small muted" style={{ padding: "7px 10px" }}>Courier position updates as their device shares GPS. Map tiles are provided by OpenStreetMap.</div></div>}
+  </div>;
 }
