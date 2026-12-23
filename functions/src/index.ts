@@ -325,19 +325,38 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1" }, async (
   return { deliveryId, status: phase === "pickup" ? "collected" : "delivered" };
 });
 
-export const cancelDelivery = onCall({ region: "europe-west1" }, async (request) => {
+export const cancelDelivery = onCall({
+  region: "europe-west1", secrets: [MOLLIE_API_KEY],
+}, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
   const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
   const ref = db.collection("deliveries").doc(deliveryId);
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
-    const data = snap.data()!;
-    if (data.customerUid !== request.auth!.uid) throw new HttpsError("permission-denied", "Only the customer can cancel this request.");
-    if (data.status !== "searching") throw new HttpsError("failed-precondition", "An assigned delivery cannot be cancelled here.");
-    tx.update(ref, { status: "cancelled", cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
+  const data = snap.data()!;
+  if (data.customerUid !== request.auth.uid) throw new HttpsError("permission-denied", "Only the customer can cancel this request.");
+  if (data.status === "cancelled") return { deliveryId, status: "cancelled" };
+  if (data.status !== "searching" && data.status !== "awaiting_payment") {
+    throw new HttpsError("failed-precondition", "An assigned delivery cannot be cancelled here. Contact support.");
+  }
+  let refund: Record<string, any> | null = null;
+  if (data.paymentStatus === "paid" && data.molliePaymentId) {
+    refund = await mollieRequest(`/payments/${data.molliePaymentId}/refunds`, "POST", {
+      amount: { currency: "EUR", value: (Number(data.priceMinor) / 100).toFixed(2) },
+      description: `QuickBox cancellation ${deliveryId.slice(-8)}`,
+    }, undefined, `quickbox-cancel-refund-${deliveryId}`);
+    await db.collection("ledger").doc(`${deliveryId}_customer_cancel_refund`).set({
+      uid: data.customerUid, deliveryId, type: "customer_refund",
+      amountMinor: Number(data.priceMinor), currency: "EUR", provider: "mollie",
+      providerRefundId: refund.id, createdAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+  }
+  await ref.update({
+    status: "cancelled", refundStatus: refund?.status ?? data.refundStatus ?? null,
+    refundAmountMinor: refund ? Number(data.priceMinor) : 0,
+    cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
   });
-  return { deliveryId, status: "cancelled" };
+  return { deliveryId, status: "cancelled", refundStatus: refund?.status ?? null };
 });
 
 
