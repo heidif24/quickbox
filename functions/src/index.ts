@@ -336,24 +336,25 @@ export const cancelDelivery = onCall({
   const data = snap.data()!;
   if (data.customerUid !== request.auth.uid) throw new HttpsError("permission-denied", "Only the customer can cancel this request.");
   if (data.status === "cancelled") return { deliveryId, status: "cancelled" };
-  if (data.status !== "searching" && data.status !== "awaiting_payment") {
+  if (data.status !== "searching") {
     throw new HttpsError("failed-precondition", "An assigned delivery cannot be cancelled here. Contact support.");
   }
   let refund: Record<string, any> | null = null;
-  if (data.paymentStatus === "paid" && data.molliePaymentId) {
+  const refundRemaining = Math.max(0, Number(data.priceMinor) - Number(data.refundAmountMinor ?? 0));
+  if (data.paymentStatus === "paid" && data.molliePaymentId && refundRemaining > 0) {
     refund = await mollieRequest(`/payments/${data.molliePaymentId}/refunds`, "POST", {
-      amount: { currency: "EUR", value: (Number(data.priceMinor) / 100).toFixed(2) },
+      amount: { currency: "EUR", value: (refundRemaining / 100).toFixed(2) },
       description: `QuickBox cancellation ${deliveryId.slice(-8)}`,
     }, undefined, `quickbox-cancel-refund-${deliveryId}`);
     await db.collection("ledger").doc(`${deliveryId}_customer_cancel_refund`).set({
       uid: data.customerUid, deliveryId, type: "customer_refund",
-      amountMinor: Number(data.priceMinor), currency: "EUR", provider: "mollie",
+      amountMinor: refundRemaining, currency: "EUR", provider: "mollie",
       providerRefundId: refund.id, createdAt: FieldValue.serverTimestamp(),
     }, { merge: true });
   }
   await ref.update({
     status: "cancelled", refundStatus: refund?.status ?? data.refundStatus ?? null,
-    refundAmountMinor: refund ? Number(data.priceMinor) : 0,
+    refundAmountMinor: FieldValue.increment(refundRemaining),
     cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
   });
   return { deliveryId, status: "cancelled", refundStatus: refund?.status ?? null };
@@ -776,7 +777,7 @@ export const adminRefundMolliePayment = onCall({
   if (!delivery.exists) throw new HttpsError("not-found", "Delivery not found.");
   const data = delivery.data()!;
   if (!data.molliePaymentId || data.paymentStatus !== "paid") throw new HttpsError("failed-precondition", "There is no completed payment to refund.");
-  if (amountMinor > Number(data.priceMinor) || data.payoutStatus === "routed" || data.status === "delivered") {
+  if (amountMinor > Number(data.priceMinor) - Number(data.refundAmountMinor ?? 0) || data.payoutStatus === "routed" || data.status === "delivered") {
     throw new HttpsError("failed-precondition", "This refund requires manual review because funds have already been routed or the amount exceeds the payment.");
   }
   const refundRef = db.collection("refundRequests").doc(refundId);
