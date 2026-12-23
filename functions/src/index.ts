@@ -375,6 +375,11 @@ export const expireAndRedispatchOffers = onSchedule({
       db.collection("deliveryOffers").where("deliveryId", "==", deliveryId).get(),
       db.collection("couriers").where("approved", "==", true).where("available", "==", true).get(),
     ]);
+    const stillActive = allOffers.docs.some((offer) => {
+      const data = offer.data();
+      return data.status === "offered" && data.expiresAt instanceof Timestamp && data.expiresAt.toMillis() > Date.now();
+    });
+    if (stillActive) continue;
     const alreadyOffered = new Set(allOffers.docs.map((offer) => offer.data().courierUid));
     const candidates = couriers.docs.flatMap((courierDoc) => {
       if (alreadyOffered.has(courierDoc.id)) return [];
