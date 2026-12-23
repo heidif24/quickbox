@@ -180,7 +180,7 @@ function requireText(value: unknown, label: string, max = 300) {
   return value.trim();
 }
 
-export const createDelivery = onCall({ region: "europe-west1", enforceAppCheck: true }, async (request) => {
+export const createDelivery = onCall({ region: "europe-west1" }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to create a delivery.");
   const data = request.data ?? {};
   const item = requireText(data.item, "Item", 120);
@@ -253,7 +253,7 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1", enforceAp
   }
   const uid = request.auth.uid;
   const ref = db.collection("deliveries").doc(deliveryId);
-  await db.runTransaction(async (tx) => {
+  const pinIsValid = await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
     const delivery = snap.data()!;
@@ -261,17 +261,23 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1", enforceAp
     const expectedStatus = phase === "pickup" ? "accepted" : "collected";
     const nextStatus = phase === "pickup" ? "collected" : "delivered";
     const hashField = phase === "pickup" ? "pickupPinHash" : "dropoffPinHash";
+    const attemptsField = phase === "pickup" ? "pickupPinAttempts" : "dropoffPinAttempts";
     if (delivery.status !== expectedStatus) throw new HttpsError("failed-precondition", "This handover is not available at the current delivery stage.");
+    if (Number(delivery[attemptsField] ?? 0) >= 10) throw new HttpsError("resource-exhausted", "Too many incorrect PIN attempts. Contact QuickBox support.");
     if (delivery[hashField] !== pinDigest(pin, deliveryId, delivery.customerUid)) {
-      throw new HttpsError("permission-denied", "The handover PIN is incorrect.");
+      tx.update(ref, { [attemptsField]: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
+      return false;
     }
     tx.update(ref, {
       status: nextStatus,
       [phase === "pickup" ? "pickupVerifiedAt" : "deliveredAt"]: FieldValue.serverTimestamp(),
       [hashField]: FieldValue.delete(),
+      [attemptsField]: FieldValue.delete(),
       updatedAt: FieldValue.serverTimestamp(),
     });
+    return true;
   });
+  if (!pinIsValid) throw new HttpsError("permission-denied", "The handover PIN is incorrect.");
   return { deliveryId, status: phase === "pickup" ? "collected" : "delivered" };
 });
 
@@ -288,4 +294,29 @@ export const cancelDelivery = onCall({ region: "europe-west1", enforceAppCheck: 
     tx.update(ref, { status: "cancelled", cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
   });
   return { deliveryId, status: "cancelled" };
+});
+
+
+/** Mirror courier GPS to assigned active jobs so customers can read a delivery-scoped
+ * location without being granted access to the courier's entire profile. */
+export const mirrorCourierLocationToDeliveries = onDocumentUpdated({
+  document: "couriers/{courierUid}", region: "europe-west1",
+}, async (event) => {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  if (!after || !after.location || (before?.location?.latitude === after.location.latitude
+    && before?.location?.longitude === after.location.longitude)) return;
+  const active = await db.collection("deliveries")
+    .where("courierUid", "==", event.params.courierUid)
+    .where("status", "in", ["accepted", "collected"])
+    .get();
+  if (active.empty) return;
+  const batch = db.batch();
+  for (const delivery of active.docs) {
+    batch.update(delivery.ref, {
+      courierLocation: after.location,
+      courierLocationUpdatedAt: FieldValue.serverTimestamp(),
+    });
+  }
+  await batch.commit();
 });
