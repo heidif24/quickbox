@@ -42,6 +42,7 @@ See [docs/LAUNCH_CHECKLIST.md](docs/LAUNCH_CHECKLIST.md) for the deployment, pay
 7. Generate the PIN encryption key: `openssl rand -base64 32`.
 8. Set the server-side Firebase Functions secrets (never put these in Vercel or NEXT_PUBLIC variables):
    - `MOLLIE_API_KEY` (start with a Mollie test key)
+   - `MOLLIE_PROFILE_ID` (the QuickBox profile that owns marketplace payments)
    - `MOLLIE_CLIENT_ID`
    - `MOLLIE_CLIENT_SECRET`
    - `MOLLIE_REDIRECT_URI` (exact deployed `mollieConnectCallback` function URL, also registered in the Mollie OAuth app)
