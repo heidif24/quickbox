@@ -216,7 +216,7 @@ export const createDelivery = onCall({ region: "europe-west1" }, async (request)
   return { deliveryId: ref.id, pickupPin, dropoffPin, priceMinor, courierFeeMinor, platformFeeMinor };
 });
 
-export const acceptDelivery = onCall({ region: "europe-west1", enforceAppCheck: true }, async (request) => {
+export const acceptDelivery = onCall({ region: "europe-west1" }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to accept a delivery.");
   const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
   const uid = request.auth.uid;
@@ -245,7 +245,7 @@ export const acceptDelivery = onCall({ region: "europe-west1", enforceAppCheck: 
   return { deliveryId, status: "accepted" };
 });
 
-export const verifyDeliveryHandover = onCall({ region: "europe-west1", enforceAppCheck: true }, async (request) => {
+export const verifyDeliveryHandover = onCall({ region: "europe-west1" }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
   const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
   const phase = request.data?.phase;
@@ -297,7 +297,7 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1", enforceAp
   return { deliveryId, status: phase === "pickup" ? "collected" : "delivered" };
 });
 
-export const cancelDelivery = onCall({ region: "europe-west1", enforceAppCheck: true }, async (request) => {
+export const cancelDelivery = onCall({ region: "europe-west1" }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
   const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
   const ref = db.collection("deliveries").doc(deliveryId);
