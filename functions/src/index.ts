@@ -364,6 +364,8 @@ export const cancelDelivery = onCall({
   await ref.update({
     status: "cancelled", refundStatus: refund?.status ?? data.refundStatus ?? null,
     refundAmountMinor: FieldValue.increment(refundRemaining),
+    pickupPinHash: FieldValue.delete(), dropoffPinHash: FieldValue.delete(),
+    pickupPinCiphertext: FieldValue.delete(), dropoffPinCiphertext: FieldValue.delete(),
     cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
   });
   return { deliveryId, status: "cancelled", refundStatus: refund?.status ?? null };
@@ -874,6 +876,8 @@ export const adminRefundMolliePayment = onCall({
   await ref.update({
     status: "cancelled", refundStatus: refund.status,
     refundAmountMinor: FieldValue.increment(amountMinor),
+    pickupPinHash: FieldValue.delete(), dropoffPinHash: FieldValue.delete(),
+    pickupPinCiphertext: FieldValue.delete(), dropoffPinCiphertext: FieldValue.delete(),
     cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
   });
   await db.collection("ledger").doc(`${refundId}_customer_refund`).create({
