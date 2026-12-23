@@ -2,63 +2,53 @@
 
 **Deliveries that move with people.**
 
-QuickBox is a local peer-to-peer delivery marketplace. Customers create a request with a pickup address and location point. Approved couriers can receive nearby offers, accept one, confirm collection and delivery, and later receive earnings through a verified marketplace payment provider.
+QuickBox is a peer-to-peer local delivery marketplace. Customers create delivery requests; approved couriers receive nearby offers, accept jobs, verify collection and delivery with one-time PINs, and share live GPS while a job is active.
 
-## Implemented in this build
+## Current application capabilities
 
-- Responsive customer and courier workspaces
-- Firebase Authentication with email/password registration and sign-in
-- Cloud Firestore user and courier profiles
-- Live customer delivery tracking
-- Courier approval gate and online/offline state
-- Browser geolocation for courier position and customer pickup point
-- Cloud Function dispatch to the nearest approved, online couriers within 8 km (up to eight offers)
-- Firestore offer stream and delivery status transitions
-- Firestore security rules and composite indexes
+- Responsive customer and courier workspaces with Firebase email/password authentication.
+- Customer delivery creation and courier acceptance through authenticated callable Cloud Functions.
+- Server-calculated 80/20 offer split (courier share / platform share); the customer’s offer amount is validated server-side.
+- Nearby dispatch to approved, available couriers within 8 km, with push notification support.
+- Two-minute offer expiry and scheduled retry to the next nearby couriers.
+- One-time collection and delivery PINs; only salted-context SHA-256 digests are stored, with a limit on incorrect attempts.
+- Customer-facing courier location updates mirrored onto the assigned delivery; customers can open the current position in a map.
+- Courier approval through Firebase custom claims and the administrator workspace.
+- Firestore and Storage security rules.
 
-## Firebase setup
+## Firebase setup and deployment
 
-1. Create a Firebase project.
-2. Enable Authentication → Email/Password.
-3. Create a Cloud Firestore database.
-4. Register a Firebase Web App and copy the values from .env.example into .env.local (or deployment environment variables).
-5. Install the Firebase CLI and select the project with firebase use --add.
-6. Deploy Firestore rules and indexes: firebase deploy --only firestore:rules,firestore:indexes
-7. Deploy Cloud Functions: cd functions, npm install, npm run build, then firebase deploy --only functions.
+1. Create a Firebase project and enable Email/Password Authentication.
+2. Create a Cloud Firestore database and enable Firebase Storage.
+3. Register a Firebase Web App and copy the public web configuration from `.env.example` into Vercel environment variables.
+4. Enable Cloud Messaging and create a Web Push VAPID key if browser push notifications are required.
+5. Install Firebase CLI, authenticate a project owner, and select the project: `firebase use --add`.
+6. Set a budget alert and upgrade the Firebase project to Blaze; scheduled functions and production Cloud Functions require billing.
+7. Deploy: `firebase deploy --only firestore:rules,firestore:indexes,storage,functions`.
+8. Configure the Vercel project environment variables and redeploy the production deployment.
+9. Bootstrap the first administrator from a trusted environment with Google Application Default Credentials:
+   `cd functions && QUICKBOX_ADMIN_UID="AUTH_USER_UID" npm run set-admin`.
 
-Cloud Functions deployment requires a Firebase project on the Blaze billing plan. Set budget alerts before enabling production traffic.
+Required public Vercel variables are listed in `.env.example`. Never place Firebase Admin service-account credentials or payment secrets in client-side variables or commit them to Git.
 
-## Security and trust boundaries
+## Important trust boundaries
 
-- Users can create only their own account and customer delivery records.
-- Courier profiles are created unavailable and unapproved. An administrator must approve them; a courier cannot approve themselves.
-- Only approved couriers can change availability or accept deliveries.
-- Nearby dispatch runs in trusted Cloud Functions and uses pickup and courier GeoPoints.
-- Wallets and ledger entries are server-managed and not writable by clients.
-- Never commit .env.local, Firebase Admin service-account credentials, private keys or payment-provider secrets.
+- The browser cannot create, assign, cancel or complete delivery documents directly. Authenticated Cloud Functions own those lifecycle mutations.
+- The server calculates the fee split; clients cannot alter the courier share or platform share.
+- Collection and delivery PINs are generated server-side. Only their hashes are persisted.
+- Courier accounts begin unavailable and unapproved. Approval requires an administrator custom claim.
+- Customers read only their own deliveries; couriers read their offers and assigned deliveries.
+- Wallet and ledger records remain server-managed. This release does not collect or transfer real money.
 
-## Not yet production-complete
+## Not yet cleared for public launch
 
-- FCM push notifications and offer expiry enforcement
-- Map address autocomplete, route estimates and drop-off geocoding
-- Pickup/dropoff PIN verification and photo proof
-- Marketplace checkout, refunds, courier wallet ledger and bank payouts
-- Admin console, identity/right-to-work checks, insurance and country-specific legal review
-- Automated security-rule tests and a production deployment
+- Payment provider onboarding, marketplace payment collection, webhook signature verification, refunds, chargeback/dispute handling, double-entry ledger, and bank payouts.
+- Photo proof upload and review workflow.
+- Expanded admin operations for delivery intervention, support cases, refunds and payout reconciliation.
+- Emulator-based Firestore/Storage rules tests, automated browser end-to-end tests, production monitoring and live device testing.
+- Country-specific legal, consumer-protection, tax, insurance, courier classification and privacy review.
+- Actual Firebase project deployment and Vercel environment configuration must be completed by an authorised project owner.
 
-No Supabase dependency or service is used. The current main branch is not changed; work remains on rebuild/quickbox-v2 until review.
+The payment layer is intentionally not represented as operational. A marketplace payment provider must approve the business model and account, and payout/chargeback responsibility must be agreed before live payment activation.
 
-
-## Administrator setup
-
-The administrator workspace is available at `/admin`. It requires a Firebase Authentication custom claim named `admin`; a profile field alone never grants administrative access.
-
-To bootstrap the first administrator from a trusted machine with Google Application Default Credentials configured:
-
-```bash
-cd functions
-npm install
-QUICKBOX_ADMIN_UID="FIREBASE_AUTH_USER_UID" npm run set-admin
-```
-
-Then sign out and sign in again. The administrator can review courier applications at `/admin`. The approval action is a callable Cloud Function and verifies the administrator custom claim on the server.
+No Supabase service or dependency is used.
