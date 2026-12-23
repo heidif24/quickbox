@@ -606,17 +606,46 @@ export const mollieWebhook = onRequest({
 
 export const routeCourierAfterDelivery = onDocumentUpdated({
   document: "deliveries/{deliveryId}", region: "europe-west1",
-  secrets: [MOLLIE_API_KEY, MOLLIE_ORGANIZATION_ID],
+  secrets: [MOLLIE_API_KEY, MOLLIE_ORGANIZATION_ID, MOLLIE_CLIENT_ID, MOLLIE_CLIENT_SECRET, QUICKBOX_PIN_ENCRYPTION_KEY],
 }, async (event) => {
   const before = event.data?.before.data();
   const after = event.data?.after.data();
   if (!before || !after || before.status === "delivered" || after.status !== "delivered" || after.paymentStatus !== "paid") return;
   const courierUid = String(after.courierUid ?? "");
   const courierSnap = await db.collection("couriers").doc(courierUid).get();
-  const organizationId = courierSnap.data()?.mollieOrganizationId;
+  const courierData = courierSnap.data() ?? {};
+  const organizationId = courierData.mollieOrganizationId;
   if (typeof organizationId !== "string" || !organizationId.startsWith("org_")) {
     await event.data!.after.ref.update({ payoutStatus: "blocked_missing_mollie_account" });
     logger.warn("Courier cannot receive marketplace route: Mollie organization missing", { deliveryId: event.params.deliveryId });
+    return;
+  }
+  if (!courierData.mollieRefreshTokenCiphertext) {
+    await event.data!.after.ref.update({ payoutStatus: "blocked_missing_mollie_authorization" });
+    return;
+  }
+  const refreshToken = decryptPin(courierData.mollieRefreshTokenCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value());
+  const oauthCredentials = Buffer.from(`${MOLLIE_CLIENT_ID.value()}:${MOLLIE_CLIENT_SECRET.value()}`).toString("base64");
+  const refreshed = await fetch("https://api.mollie.com/oauth2/tokens", {
+    method: "POST", headers: { Authorization: `Basic ${oauthCredentials}`, "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken }),
+  });
+  const refreshedToken = await refreshed.json() as Record<string, any>;
+  if (!refreshed.ok || !refreshedToken.access_token) throw new Error("Could not refresh courier Mollie authorization.");
+  const capsResponse = await fetch("https://api.mollie.com/v2/capabilities", {
+    headers: { Authorization: `Bearer ${refreshedToken.access_token}`, Accept: "application/hal+json" },
+  });
+  const caps = await capsResponse.json() as Record<string, any>;
+  if (!capsResponse.ok) throw new Error("Could not check courier Mollie settlement capability.");
+  const settlement = (caps._embedded?.capabilities ?? []).find((item: Record<string, any>) => item.name === "settlements");
+  await courierSnap.ref.update({
+    mollieSettlementStatus: settlement?.status ?? "pending",
+    mollieSettlementRequirements: settlement?.requirements ?? [],
+    ...(refreshedToken.refresh_token ? { mollieRefreshTokenCiphertext: encryptPin(refreshedToken.refresh_token, QUICKBOX_PIN_ENCRYPTION_KEY.value()) } : {}),
+    mollieStatusCheckedAt: FieldValue.serverTimestamp(),
+  });
+  if (settlement?.status !== "enabled") {
+    await event.data!.after.ref.update({ payoutStatus: "blocked_mollie_settlements" });
     return;
   }
   const paymentId = String(after.molliePaymentId ?? "");
@@ -683,7 +712,7 @@ export const startCourierMollieConnect = onCall({
 });
 
 export const mollieConnectCallback = onRequest({
-  region: "europe-west1", secrets: [MOLLIE_CLIENT_ID, MOLLIE_CLIENT_SECRET, MOLLIE_REDIRECT_URI],
+  region: "europe-west1", secrets: [MOLLIE_CLIENT_ID, MOLLIE_CLIENT_SECRET, MOLLIE_REDIRECT_URI, QUICKBOX_PIN_ENCRYPTION_KEY],
 }, async (req, res) => {
   const code = String(req.query.authorization_code ?? req.query.code ?? "");
   const state = String(req.query.state ?? "");
@@ -719,6 +748,7 @@ export const mollieConnectCallback = onRequest({
       mollieConnectionStatus: "connected",
       mollieSettlementStatus: settlementCapability?.status ?? "pending",
       mollieSettlementRequirements: settlementCapability?.requirements ?? [],
+      mollieRefreshTokenCiphertext: token.refresh_token ? encryptPin(String(token.refresh_token), QUICKBOX_PIN_ENCRYPTION_KEY.value()) : null,
       available: false, updatedAt: FieldValue.serverTimestamp(),
     });
     await stateRef.delete();
@@ -884,4 +914,39 @@ export const refreshDeliveryPayment = onCall({
     await ref.update({ paymentStatus: payment.status, paymentUpdatedAt: FieldValue.serverTimestamp() });
   }
   return { status: payment.status, deliveryId };
+});
+
+
+export const refreshCourierMollieStatus = onCall({
+  region: "europe-west1", secrets: [MOLLIE_CLIENT_ID, MOLLIE_CLIENT_SECRET, QUICKBOX_PIN_ENCRYPTION_KEY],
+}, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
+  const uid = request.auth.uid;
+  const user = await db.collection("users").doc(uid).get();
+  if (user.data()?.role !== "courier") throw new HttpsError("permission-denied", "Courier account required.");
+  const ref = db.collection("couriers").doc(uid);
+  const snap = await ref.get();
+  const encrypted = snap.data()?.mollieRefreshTokenCiphertext;
+  if (typeof encrypted !== "object" || !encrypted) throw new HttpsError("failed-precondition", "Connect your Mollie business account first.");
+  const refreshToken = decryptPin(encrypted, QUICKBOX_PIN_ENCRYPTION_KEY.value());
+  const credentials = Buffer.from(`${MOLLIE_CLIENT_ID.value()}:${MOLLIE_CLIENT_SECRET.value()}`).toString("base64");
+  const response = await fetch("https://api.mollie.com/oauth2/tokens", {
+    method: "POST", headers: { Authorization: `Basic ${credentials}`, "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken }),
+  });
+  const token = await response.json() as Record<string, any>;
+  if (!response.ok || !token.access_token) throw new HttpsError("failed-precondition", "Mollie authorization has expired. Reconnect your account.");
+  const capResponse = await fetch("https://api.mollie.com/v2/capabilities", {
+    headers: { Authorization: `Bearer ${token.access_token}`, Accept: "application/hal+json" },
+  });
+  const capData = await capResponse.json() as Record<string, any>;
+  if (!capResponse.ok) throw new HttpsError("failed-precondition", "Mollie could not return the settlement status.");
+  const settlement = (capData._embedded?.capabilities ?? []).find((item: Record<string, any>) => item.name === "settlements");
+  await ref.update({
+    mollieSettlementStatus: settlement?.status ?? "pending",
+    mollieSettlementRequirements: settlement?.requirements ?? [],
+    ...(token.refresh_token ? { mollieRefreshTokenCiphertext: encryptPin(String(token.refresh_token), QUICKBOX_PIN_ENCRYPTION_KEY.value()) } : {}),
+    mollieStatusCheckedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+  });
+  return { settlementStatus: settlement?.status ?? "pending", requirements: settlement?.requirements ?? [] };
 });
