@@ -4,13 +4,21 @@ import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/fire
 import { logger } from "firebase-functions";
 import { getMessaging } from "firebase-admin/messaging";
 import { getStorage } from "firebase-admin/storage";
-import { HttpsError, onCall } from "firebase-functions/v2/https";
+import { HttpsError, onCall, onRequest } from "firebase-functions/v2/https";
+import { defineSecret, defineString } from "firebase-functions/params";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 
 initializeApp();
 const db = getFirestore();
 const RADIUS_METRES = 8_000;
 const MAX_OFFERS = 8;
+const MOLLIE_API_KEY = defineSecret("MOLLIE_API_KEY");
+const MOLLIE_CLIENT_ID = defineSecret("MOLLIE_CLIENT_ID");
+const MOLLIE_CLIENT_SECRET = defineSecret("MOLLIE_CLIENT_SECRET");
+const MOLLIE_REDIRECT_URI = defineSecret("MOLLIE_REDIRECT_URI");
+const MOLLIE_ORGANIZATION_ID = defineSecret("MOLLIE_ORGANIZATION_ID");
+const QUICKBOX_PIN_ENCRYPTION_KEY = defineSecret("QUICKBOX_PIN_ENCRYPTION_KEY");
+const QUICKBOX_APP_URL = defineString("QUICKBOX_APP_URL", { default: "https://quickbox.example" });
 
 function distanceMetres(a: GeoPoint, b: GeoPoint): number {
   const radians = (degrees: number) => degrees * Math.PI / 180;
@@ -27,6 +35,7 @@ export const dispatchNewDelivery = onDocumentCreated({ document: "deliveries/{de
   const snapshot = event.data;
   if (!snapshot) return;
   const delivery = snapshot.data();
+  if (delivery.status !== "searching") return;
   const pickupPoint = delivery.pickupPoint;
   if (!(pickupPoint instanceof GeoPoint)) {
     await snapshot.ref.update({
@@ -169,7 +178,7 @@ export const notifyCourierOfOffer = onDocumentCreated({
 
 // Trusted delivery lifecycle. Client apps should call these functions instead of
 // writing delivery assignment or completion fields directly.
-import { createHash, randomInt } from "node:crypto";
+import { createHash, randomInt, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
 
 function pinDigest(pin: string, deliveryId: string, uid: string) {
   return createHash("sha256").update(`${deliveryId}:${uid}:${pin}`).digest("hex");
@@ -210,14 +219,16 @@ export const createDelivery = onCall({ region: "europe-west1" }, async (request)
   const ref = db.collection("deliveries").doc();
   await ref.create({
     customerUid: request.auth.uid, item, category, pickupAddress, dropoffAddress, note,
-    priceMinor, courierFeeMinor, platformFeeMinor, status: "searching", courierUid: null,
+    priceMinor, courierFeeMinor, platformFeeMinor, status: "awaiting_payment", paymentStatus: "unpaid", courierUid: null,
     pickupPoint: new GeoPoint(pickupPoint.latitude, pickupPoint.longitude), dropoffPoint: null,
     pickupPinHash: pinDigest(pickupPin, ref.id, request.auth.uid),
     dropoffPinHash: pinDigest(dropoffPin, ref.id, request.auth.uid),
+    pickupPinCiphertext: encryptPin(pickupPin, QUICKBOX_PIN_ENCRYPTION_KEY.value()),
+    dropoffPinCiphertext: encryptPin(dropoffPin, QUICKBOX_PIN_ENCRYPTION_KEY.value()),
     createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
     dispatchStatus: "queued",
   });
-  return { deliveryId: ref.id, pickupPin, dropoffPin, priceMinor, courierFeeMinor, platformFeeMinor };
+  return { deliveryId: ref.id, priceMinor, courierFeeMinor, platformFeeMinor, status: "awaiting_payment" };
 });
 
 export const acceptDelivery = onCall({ region: "europe-west1" }, async (request) => {
@@ -235,6 +246,9 @@ export const acceptDelivery = onCall({ region: "europe-west1" }, async (request)
     const offer = offerSnap.data();
     if (!courier || courier.approved !== true || courier.available !== true) {
       throw new HttpsError("permission-denied", "An approved, available courier account is required.");
+    }
+    if (typeof courier.mollieOrganizationId !== "string" || !courier.mollieOrganizationId.startsWith("org_")) {
+      throw new HttpsError("failed-precondition", "Complete Mollie business verification before accepting paid jobs.");
     }
     if (!offer || offer.status !== "offered" || !offer.expiresAt || offer.expiresAt.toMillis() <= Date.now()) {
       throw new HttpsError("deadline-exceeded", "This delivery offer has expired.");
@@ -277,6 +291,7 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1" }, async (
     if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
     const delivery = snap.data()!;
     if (delivery.courierUid !== uid) throw new HttpsError("permission-denied", "Only the assigned courier can verify this handover.");
+    if (delivery.paymentStatus !== "paid") throw new HttpsError("failed-precondition", "The customer payment has not been confirmed.");
     const expectedStatus = phase === "pickup" ? "accepted" : "collected";
     const nextStatus = phase === "pickup" ? "collected" : "delivered";
     const hashField = phase === "pickup" ? "pickupPinHash" : "dropoffPinHash";
@@ -292,6 +307,7 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1" }, async (
       [phase === "pickup" ? "pickupVerifiedAt" : "deliveredAt"]: FieldValue.serverTimestamp(),
       [hashField]: FieldValue.delete(),
       [attemptsField]: FieldValue.delete(),
+      [phase === "pickup" ? "pickupPinCiphertext" : "dropoffPinCiphertext"]: FieldValue.delete(),
       [phase === "pickup" ? "pickupProofPath" : "dropoffProofPath"]: proofPath,
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -408,4 +424,339 @@ export const expireAndRedispatchOffers = onSchedule({
     });
     await batch.commit();
   }
+});
+
+
+function encryptPin(pin: string, encodedKey: string) {
+  const key = Buffer.from(encodedKey, "base64");
+  if (key.length !== 32) throw new HttpsError("failed-precondition", "QuickBox PIN encryption key must be a base64-encoded 32-byte key.");
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(pin, "utf8"), cipher.final()]);
+  return { iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: encrypted.toString("base64") };
+}
+function decryptPin(value: { iv: string; tag: string; data: string }, encodedKey: string) {
+  const key = Buffer.from(encodedKey, "base64");
+  if (key.length !== 32) throw new HttpsError("failed-precondition", "QuickBox PIN encryption key is invalid.");
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(value.iv, "base64"));
+  decipher.setAuthTag(Buffer.from(value.tag, "base64"));
+  return Buffer.concat([decipher.update(Buffer.from(value.data, "base64")), decipher.final()]).toString("utf8");
+}
+async function mollieRequest(path: string, method: string, body?: Record<string, unknown>, token?: string, idempotencyKey?: string) {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token ?? MOLLIE_API_KEY.value()}`,
+    Accept: "application/hal+json",
+    "Content-Type": "application/json",
+  };
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+  const response = await fetch(`https://api.mollie.com/v2${path}`, {
+    method, headers, ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const payload = await response.json().catch(() => ({})) as Record<string, any>;
+  if (!response.ok) {
+    logger.error("Mollie API request failed", { path, status: response.status, detail: payload.detail ?? payload.title });
+    throw new HttpsError("failed-precondition", `Mollie could not complete the request (${response.status}). Check QuickBox's Mollie account configuration.`);
+  }
+  return payload;
+}
+
+export const getHandoverPins = onCall({
+  region: "europe-west1", secrets: [QUICKBOX_PIN_ENCRYPTION_KEY],
+}, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
+  const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
+  const snap = await db.collection("deliveries").doc(deliveryId).get();
+  if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
+  const data = snap.data()!;
+  if (data.customerUid !== request.auth.uid) throw new HttpsError("permission-denied", "Only the customer can view handover PINs.");
+  if (data.paymentStatus !== "paid" || !["searching", "accepted", "collected"].includes(data.status)) {
+    throw new HttpsError("failed-precondition", "Handover PINs are available after payment is confirmed.");
+  }
+  if (!data.pickupPinCiphertext || !data.dropoffPinCiphertext) {
+    throw new HttpsError("not-found", "Handover PINs have already been used or expired. Contact support if you need help.");
+  }
+  return {
+    pickupPin: decryptPin(data.pickupPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()),
+    dropoffPin: decryptPin(data.dropoffPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()),
+  };
+});
+
+export const createMollieCheckout = onCall({
+  region: "europe-west1", secrets: [MOLLIE_API_KEY],
+}, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
+  const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
+  const ref = db.collection("deliveries").doc(deliveryId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
+  const delivery = snap.data()!;
+  if (delivery.customerUid !== request.auth.uid) throw new HttpsError("permission-denied", "Only the customer can pay for this delivery.");
+  if (delivery.paymentStatus === "paid") return { paid: true, deliveryId };
+  if (delivery.mollieCheckoutUrl && delivery.molliePaymentId && ["open", "pending"].includes(delivery.paymentStatus)) {
+    return { checkoutUrl: delivery.mollieCheckoutUrl, paymentId: delivery.molliePaymentId };
+  }
+  if (delivery.status !== "awaiting_payment") throw new HttpsError("failed-precondition", "This delivery is not awaiting payment.");
+  const amount = { currency: "EUR", value: (Number(delivery.priceMinor) / 100).toFixed(2) };
+  const webhookUrl = `https://europe-west1-${process.env.GCLOUD_PROJECT}.cloudfunctions.net/mollieWebhook`;
+  const payment = await mollieRequest("/payments", "POST", {
+    amount,
+    description: `QuickBox delivery ${deliveryId.slice(-8)}`,
+    redirectUrl: `${QUICKBOX_APP_URL.value()}/?payment=return&deliveryId=${encodeURIComponent(deliveryId)}`,
+    webhookUrl,
+    metadata: { deliveryId, customerUid: request.auth.uid },
+  }, undefined, `quickbox-checkout-${deliveryId}`);
+  const checkoutUrl = payment._links?.checkout?.href;
+  if (!payment.id || !checkoutUrl) throw new HttpsError("internal", "Mollie did not return a checkout URL.");
+  await ref.update({
+    molliePaymentId: payment.id, mollieCheckoutUrl: checkoutUrl,
+    paymentStatus: payment.status, paymentMode: payment.mode,
+    paymentUpdatedAt: FieldValue.serverTimestamp(),
+  });
+  return { checkoutUrl, paymentId: payment.id };
+});
+
+export const mollieWebhook = onRequest({
+  region: "europe-west1", secrets: [MOLLIE_API_KEY, QUICKBOX_PIN_ENCRYPTION_KEY],
+}, async (req, res) => {
+  if (req.method !== "POST") { res.status(405).send("Method not allowed"); return; }
+  const paymentId = String(req.body?.id ?? req.query.id ?? "");
+  if (!/^tr_[A-Za-z0-9]+$/.test(paymentId)) { res.status(400).send("Invalid payment ID"); return; }
+  try {
+    const payment = await mollieRequest(`/payments/${paymentId}`, "GET");
+    const deliveryId = String(payment.metadata?.deliveryId ?? "");
+    if (!deliveryId) { res.status(200).send("Ignored: no QuickBox delivery metadata"); return; }
+    const ref = db.collection("deliveries").doc(deliveryId);
+    const snap = await ref.get();
+    if (!snap.exists) { res.status(404).send("Delivery not found"); return; }
+    const delivery = snap.data()!;
+    if (delivery.molliePaymentId && delivery.molliePaymentId !== paymentId) { res.status(200).send("Ignored: superseded payment"); return; }
+    if (payment.status === "paid") {
+      await db.runTransaction(async (tx) => {
+        const fresh = await tx.get(ref);
+        if (!fresh.exists) return;
+        const data = fresh.data()!;
+        if (data.paymentStatus === "paid") return;
+        tx.update(ref, {
+          molliePaymentId: paymentId, paymentStatus: "paid", paymentPaidAt: FieldValue.serverTimestamp(),
+          status: data.status === "awaiting_payment" ? "searching" : data.status,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        const courierUid = data.courierUid;
+        if (courierUid) {
+          const walletRef = db.collection("wallets").doc(courierUid);
+          tx.set(walletRef, {
+            pendingMinor: FieldValue.increment(Number(data.courierFeeMinor ?? 0)),
+            currency: "EUR", updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
+        tx.create(db.collection("ledger").doc(`${deliveryId}_customer_charge`), {
+          uid: data.customerUid, deliveryId, type: "customer_payment", amountMinor: -Number(data.priceMinor),
+          currency: "EUR", provider: "mollie", providerPaymentId: paymentId, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.create(db.collection("ledger").doc(`${deliveryId}_platform_fee`), {
+          uid: "platform", deliveryId, type: "platform_commission", amountMinor: Number(data.platformFeeMinor),
+          currency: "EUR", provider: "mollie", providerPaymentId: paymentId, createdAt: FieldValue.serverTimestamp(),
+        });
+        if (courierUid) tx.create(db.collection("ledger").doc(`${deliveryId}_courier_pending`), {
+          uid: courierUid, deliveryId, type: "courier_pending", amountMinor: Number(data.courierFeeMinor),
+          currency: "EUR", provider: "mollie", providerPaymentId: paymentId, createdAt: FieldValue.serverTimestamp(),
+        });
+      });
+    } else if (["failed", "canceled", "expired"].includes(payment.status)) {
+      await ref.update({ paymentStatus: payment.status, paymentUpdatedAt: FieldValue.serverTimestamp() });
+    } else {
+      await ref.update({ paymentStatus: payment.status, paymentUpdatedAt: FieldValue.serverTimestamp() });
+    }
+    res.status(200).send("OK");
+  } catch (error) {
+    logger.error("Mollie webhook processing failed", { paymentId, error });
+    res.status(500).send("Webhook processing failed");
+  }
+});
+
+export const routeCourierAfterDelivery = onDocumentUpdated({
+  document: "deliveries/{deliveryId}", region: "europe-west1",
+  secrets: [MOLLIE_API_KEY, MOLLIE_ORGANIZATION_ID],
+}, async (event) => {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  if (!before || !after || before.status === "delivered" || after.status !== "delivered" || after.paymentStatus !== "paid") return;
+  const courierUid = String(after.courierUid ?? "");
+  const courierSnap = await db.collection("couriers").doc(courierUid).get();
+  const organizationId = courierSnap.data()?.mollieOrganizationId;
+  if (typeof organizationId !== "string" || !organizationId.startsWith("org_")) {
+    await event.data!.after.ref.update({ payoutStatus: "blocked_missing_mollie_account" });
+    logger.warn("Courier cannot receive marketplace route: Mollie organization missing", { deliveryId: event.params.deliveryId });
+    return;
+  }
+  const paymentId = String(after.molliePaymentId ?? "");
+  if (!paymentId) throw new Error("Paid delivery has no Mollie payment ID.");
+  const routeRef = db.collection("paymentRoutes").doc(event.params.deliveryId);
+  const existing = await routeRef.get();
+  if (existing.data()?.status === "routed") return;
+  await routeRef.set({ status: "routing", deliveryId: event.params.deliveryId, courierUid, paymentId, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  const courierAmount = { currency: "EUR", value: (Number(after.courierFeeMinor) / 100).toFixed(2) };
+  const platformAmount = { currency: "EUR", value: (Number(after.platformFeeMinor) / 100).toFixed(2) };
+  const courierRoute = await mollieRequest(`/payments/${paymentId}/routes`, "POST", {
+    amount: courierAmount, destination: { type: "organization", organizationId },
+    description: `QuickBox courier earnings ${event.params.deliveryId.slice(-8)}`,
+  }, undefined, `quickbox-route-courier-${event.params.deliveryId}`);
+  const platformRoute = await mollieRequest(`/payments/${paymentId}/routes`, "POST", {
+    amount: platformAmount, destination: { type: "organization", organizationId: MOLLIE_ORGANIZATION_ID.value() },
+    description: `QuickBox platform commission ${event.params.deliveryId.slice(-8)}`,
+  }, undefined, `quickbox-route-platform-${event.params.deliveryId}`);
+  await routeRef.set({
+    status: "routed", courierRouteId: courierRoute.id, platformRouteId: platformRoute.id,
+    courierOrganizationId: organizationId, courierAmountMinor: Number(after.courierFeeMinor),
+    platformAmountMinor: Number(after.platformFeeMinor), routedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+  await db.runTransaction(async (tx) => {
+    const walletRef = db.collection("wallets").doc(courierUid);
+    tx.set(walletRef, {
+      pendingMinor: FieldValue.increment(-Number(after.courierFeeMinor)),
+      routedMinor: FieldValue.increment(Number(after.courierFeeMinor)),
+      currency: "EUR", updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    tx.create(db.collection("ledger").doc(`${event.params.deliveryId}_courier_routed`), {
+      uid: courierUid, deliveryId: event.params.deliveryId, type: "courier_routed",
+      amountMinor: Number(after.courierFeeMinor), currency: "EUR",
+      provider: "mollie", providerRouteId: courierRoute.id, createdAt: FieldValue.serverTimestamp(),
+    });
+  });
+});
+
+export const startCourierMollieConnect = onCall({
+  region: "europe-west1", secrets: [MOLLIE_CLIENT_ID, MOLLIE_REDIRECT_URI],
+}, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
+  const uid = request.auth.uid;
+  const userSnap = await db.collection("users").doc(uid).get();
+  const courierRef = db.collection("couriers").doc(uid);
+  const courierSnap = await courierRef.get();
+  if (userSnap.data()?.role !== "courier" || !courierSnap.exists) throw new HttpsError("permission-denied", "Courier account required.");
+  const businessName = requireText(request.data?.businessName, "Registered business name", 160);
+  const registrationNumber = requireText(request.data?.registrationNumber, "Business registration number", 80);
+  if (request.data?.registeredBusiness !== true) throw new HttpsError("failed-precondition", "Mollie Marketplace onboarding is for registered legal entities, not private individuals.");
+  const state = randomBytes(32).toString("hex");
+  await db.collection("mollieConnectStates").doc(state).create({
+    uid, businessName, registrationNumber, createdAt: FieldValue.serverTimestamp(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 10 * 60 * 1000),
+  });
+  const url = new URL("https://my.mollie.com/oauth2/authorize");
+  url.searchParams.set("client_id", MOLLIE_CLIENT_ID.value());
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("redirect_uri", MOLLIE_REDIRECT_URI.value());
+  url.searchParams.set("scope", "organizations.read onboarding.read onboarding.write");
+  url.searchParams.set("state", state);
+  return { authorizationUrl: url.toString() };
+});
+
+export const mollieConnectCallback = onRequest({
+  region: "europe-west1", secrets: [MOLLIE_CLIENT_ID, MOLLIE_CLIENT_SECRET, MOLLIE_REDIRECT_URI],
+}, async (req, res) => {
+  const code = String(req.query.authorization_code ?? req.query.code ?? "");
+  const state = String(req.query.state ?? "");
+  if (!code || !/^[a-f0-9]{64}$/.test(state)) { res.status(400).send("Invalid Mollie authorization response."); return; }
+  const stateRef = db.collection("mollieConnectStates").doc(state);
+  const stateSnap = await stateRef.get();
+  if (!stateSnap.exists || (stateSnap.data()?.expiresAt as Timestamp).toMillis() <= Date.now()) {
+    res.status(400).send("This Mollie connection link has expired. Return to QuickBox and try again."); return;
+  }
+  try {
+    const credentials = Buffer.from(`${MOLLIE_CLIENT_ID.value()}:${MOLLIE_CLIENT_SECRET.value()}`).toString("base64");
+    const tokenResponse = await fetch("https://api.mollie.com/oauth2/tokens", {
+      method: "POST", headers: { Authorization: `Basic ${credentials}`, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: MOLLIE_REDIRECT_URI.value() }),
+    });
+    const token = await tokenResponse.json() as Record<string, any>;
+    if (!tokenResponse.ok || !token.access_token) throw new Error("Mollie token exchange failed.");
+    const organization = await fetch("https://api.mollie.com/v2/organizations/me", {
+      headers: { Authorization: `Bearer ${token.access_token}`, Accept: "application/hal+json" },
+    });
+    const org = await organization.json() as Record<string, any>;
+    if (!organization.ok || typeof org.id !== "string" || !org.id.startsWith("org_")) throw new Error("Could not retrieve the connected Mollie organization.");
+    const stateData = stateSnap.data()!;
+    await db.collection("couriers").doc(stateData.uid).update({
+      businessName: stateData.businessName, businessRegistrationNumber: stateData.registrationNumber,
+      mollieOrganizationId: org.id, mollieConnectedAt: FieldValue.serverTimestamp(),
+      mollieConnectionStatus: "connected", available: false, updatedAt: FieldValue.serverTimestamp(),
+    });
+    await stateRef.delete();
+    res.redirect(302, `${QUICKBOX_APP_URL.value()}/?mollie=connected`);
+  } catch (error) {
+    logger.error("Mollie Connect callback failed", { error });
+    res.status(502).send("Mollie could not complete courier onboarding. Return to QuickBox and try again.");
+  }
+});
+
+export const createSupportTicket = onCall({ region: "europe-west1" }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to contact support.");
+  const subject = requireText(request.data?.subject, "Subject", 120);
+  const message = requireText(request.data?.message, "Message", 2000);
+  const deliveryId = typeof request.data?.deliveryId === "string" ? request.data.deliveryId : null;
+  if (deliveryId) {
+    const delivery = await db.collection("deliveries").doc(deliveryId).get();
+    if (!delivery.exists || ![delivery.data()?.customerUid, delivery.data()?.courierUid].includes(request.auth.uid)) {
+      throw new HttpsError("permission-denied", "You cannot open a support case for this delivery.");
+    }
+  }
+  const ticket = await db.collection("supportTickets").add({
+    uid: request.auth.uid, deliveryId, subject, message, status: "open",
+    createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+  });
+  return { ticketId: ticket.id, status: "open" };
+});
+
+export const updateSupportTicket = onCall({ region: "europe-west1" }, async (request) => {
+  if (!request.auth || request.auth.token.admin !== true) throw new HttpsError("permission-denied", "Administrator access is required.");
+  const ticketId = requireText(request.data?.ticketId, "Ticket ID", 128);
+  const status = request.data?.status;
+  if (!["open", "in_review", "resolved"].includes(status)) throw new HttpsError("invalid-argument", "Invalid support status.");
+  await db.collection("supportTickets").doc(ticketId).update({
+    status, adminNote: typeof request.data?.adminNote === "string" ? request.data.adminNote.slice(0, 1000) : "",
+    reviewedBy: request.auth.uid, updatedAt: FieldValue.serverTimestamp(),
+  });
+  return { ticketId, status };
+});
+
+export const getDeliveryProofUrl = onCall({ region: "europe-west1" }, async (request) => {
+  if (!request.auth || request.auth.token.admin !== true) throw new HttpsError("permission-denied", "Administrator access is required.");
+  const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
+  const phase = request.data?.phase;
+  if (phase !== "pickup" && phase !== "dropoff") throw new HttpsError("invalid-argument", "Invalid proof phase.");
+  const snap = await db.collection("deliveries").doc(deliveryId).get();
+  if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
+  const path = snap.data()?.[phase === "pickup" ? "pickupProofPath" : "dropoffProofPath"];
+  if (typeof path !== "string") throw new HttpsError("not-found", "No photo evidence was uploaded for this handover.");
+  const [url] = await getStorage().bucket().file(path).getSignedUrl({ action: "read", expires: Date.now() + 5 * 60 * 1000 });
+  return { url };
+});
+
+export const adminRefundMolliePayment = onCall({
+  region: "europe-west1", secrets: [MOLLIE_API_KEY],
+}, async (request) => {
+  if (!request.auth || request.auth.token.admin !== true) throw new HttpsError("permission-denied", "Administrator access is required.");
+  const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
+  const refundId = requireText(request.data?.refundId, "Refund request ID", 128);
+  const reason = requireText(request.data?.reason, "Refund reason", 500);
+  const amountMinor = Number(request.data?.amountMinor);
+  if (!Number.isSafeInteger(amountMinor) || amountMinor < 1) throw new HttpsError("invalid-argument", "A valid refund amount is required.");
+  const ref = db.collection("deliveries").doc(deliveryId);
+  const delivery = await ref.get();
+  if (!delivery.exists) throw new HttpsError("not-found", "Delivery not found.");
+  const data = delivery.data()!;
+  if (!data.molliePaymentId || data.paymentStatus !== "paid") throw new HttpsError("failed-precondition", "There is no completed payment to refund.");
+  if (amountMinor > Number(data.priceMinor) || data.payoutStatus === "routed") {
+    throw new HttpsError("failed-precondition", "This refund requires manual review because funds have already been routed or the amount exceeds the payment.");
+  }
+  const refundRef = db.collection("refundRequests").doc(refundId);
+  const prior = await refundRef.get();
+  if (prior.exists && prior.data()?.providerRefundId) return { refundId, providerRefundId: prior.data()!.providerRefundId };
+  await refundRef.set({ deliveryId, amountMinor, reason, status: "processing", requestedBy: request.auth.uid, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  const refund = await mollieRequest(`/payments/${data.molliePaymentId}/refunds`, "POST", {
+    amount: { currency: "EUR", value: (amountMinor / 100).toFixed(2) }, description: reason,
+  }, undefined, `quickbox-refund-${refundId}`);
+  await refundRef.set({ providerRefundId: refund.id, status: refund.status, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  await ref.update({ refundStatus: refund.status, refundAmountMinor: FieldValue.increment(amountMinor), updatedAt: FieldValue.serverTimestamp() });
+  return { refundId, providerRefundId: refund.id, status: refund.status };
 });
