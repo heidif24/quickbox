@@ -13,7 +13,7 @@ service firebase.storage {
         && delivery(deliveryId).status in ['accepted', 'collected']
         && request.resource.size < 10 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
-      allow read: if signedIn()
+      allow read: if isAdmin() || (signedIn()
         && (delivery(deliveryId).customerUid == request.auth.uid
           || delivery(deliveryId).courierUid == request.auth.uid));
       allow update, delete: if false;
