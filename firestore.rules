@@ -65,7 +65,14 @@ service cloud.firestore {
       allow write: if false;
     }
     match /wallets/{uid} { allow read: if isOwner(uid) || isAdmin(); allow write: if false; }
-    match /ledger/{entryId} { allow read: if signedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
+    match /ledger/{entryId} { allow read: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin()); allow write: if false; }
+    match /supportTickets/{ticketId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+    match /paymentRoutes/{deliveryId} { allow read: if isAdmin(); allow write: if false; }
+    match /refundRequests/{refundId} { allow read: if isAdmin(); allow write: if false; }
+    match /mollieConnectStates/{state} { allow read, write: if false; }
     match /{document=**} { allow read, write: if false; }
   }
 }
