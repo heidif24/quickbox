@@ -247,7 +247,7 @@ export const acceptDelivery = onCall({ region: "europe-west1" }, async (request)
     if (!courier || courier.approved !== true || courier.available !== true) {
       throw new HttpsError("permission-denied", "An approved, available courier account is required.");
     }
-    if (typeof courier.mollieOrganizationId !== "string" || !courier.mollieOrganizationId.startsWith("org_")) {
+    if (typeof courier.mollieOrganizationId !== "string" || !courier.mollieOrganizationId.startsWith("org_") || courier.mollieSettlementStatus !== "enabled") {
       throw new HttpsError("failed-precondition", "Complete Mollie business verification before accepting paid jobs.");
     }
     if (!offer || offer.status !== "offered" || !offer.expiresAt || offer.expiresAt.toMillis() <= Date.now()) {
@@ -426,7 +426,7 @@ export const expireAndRedispatchOffers = onSchedule({
     if (stillActive) continue;
     const alreadyOffered = new Set(allOffers.docs.map((offer) => offer.data().courierUid));
     const candidates = couriers.docs.flatMap((courierDoc) => {
-      if (alreadyOffered.has(courierDoc.id) || typeof courierDoc.data().mollieOrganizationId !== "string") return [];
+      if (alreadyOffered.has(courierDoc.id) || typeof courierDoc.data().mollieOrganizationId !== "string" || courierDoc.data().mollieSettlementStatus !== "enabled") return [];
       const location = courierDoc.data().location;
       if (!(location instanceof GeoPoint)) return [];
       const distance = distanceMetres(delivery.pickupPoint as GeoPoint, location);
@@ -706,11 +706,20 @@ export const mollieConnectCallback = onRequest({
     });
     const org = await organization.json() as Record<string, any>;
     if (!organization.ok || typeof org.id !== "string" || !org.id.startsWith("org_")) throw new Error("Could not retrieve the connected Mollie organization.");
+    const capabilityResponse = await fetch("https://api.mollie.com/v2/capabilities", {
+      headers: { Authorization: `Bearer ${token.access_token}`, Accept: "application/hal+json" },
+    });
+    const capabilityData = await capabilityResponse.json() as Record<string, any>;
+    if (!capabilityResponse.ok) throw new Error("Could not verify the courier's Mollie settlement capability.");
+    const settlementCapability = (capabilityData._embedded?.capabilities ?? []).find((item: Record<string, any>) => item.name === "settlements");
     const stateData = stateSnap.data()!;
     await db.collection("couriers").doc(stateData.uid).update({
       businessName: stateData.businessName, businessRegistrationNumber: stateData.registrationNumber,
       mollieOrganizationId: org.id, mollieConnectedAt: FieldValue.serverTimestamp(),
-      mollieConnectionStatus: "connected", available: false, updatedAt: FieldValue.serverTimestamp(),
+      mollieConnectionStatus: "connected",
+      mollieSettlementStatus: settlementCapability?.status ?? "pending",
+      mollieSettlementRequirements: settlementCapability?.requirements ?? [],
+      available: false, updatedAt: FieldValue.serverTimestamp(),
     });
     await stateRef.delete();
     res.redirect(302, `${QUICKBOX_APP_URL.value()}/?mollie=connected`);
@@ -813,7 +822,7 @@ export const dispatchPaidDelivery = onDocumentUpdated({
     .where("approved", "==", true).where("available", "==", true).get();
   const nearby = couriers.docs.flatMap((courierDoc) => {
     const courier = courierDoc.data();
-    if (typeof courier.mollieOrganizationId !== "string" || !courier.mollieOrganizationId.startsWith("org_")) return [];
+    if (typeof courier.mollieOrganizationId !== "string" || !courier.mollieOrganizationId.startsWith("org_") || courier.mollieSettlementStatus !== "enabled") return [];
     const location = courier.location;
     if (!(location instanceof GeoPoint)) return [];
     const distance = distanceMetres(pickupPoint, location);
