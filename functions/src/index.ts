@@ -352,6 +352,11 @@ export const cancelDelivery = onCall({
       amountMinor: refundRemaining, currency: "EUR", provider: "mollie",
       providerRefundId: refund.id, createdAt: FieldValue.serverTimestamp(),
     }, { merge: true });
+    await db.collection("ledger").doc(`${deliveryId}_platform_fee_reversed`).set({
+      uid: "platform", deliveryId, type: "platform_commission_reversed",
+      amountMinor: -Number(data.platformFeeMinor ?? 0), currency: "EUR",
+      provider: "mollie", providerRefundId: refund.id, createdAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
   }
   await ref.update({
     status: "cancelled", refundStatus: refund?.status ?? data.refundStatus ?? null,
@@ -716,6 +721,8 @@ export const startCourierMollieConnect = onCall({
   const url = new URL("https://my.mollie.com/oauth2/authorize");
   url.searchParams.set("client_id", MOLLIE_CLIENT_ID.value());
   url.searchParams.set("response_type", "code");
+  url.searchParams.set("landing_page", "signup");
+  url.searchParams.set("locale", "en_US");
   url.searchParams.set("redirect_uri", MOLLIE_REDIRECT_URI.value());
   url.searchParams.set("scope", "organizations.read onboarding.read onboarding.write");
   url.searchParams.set("state", state);
@@ -848,6 +855,11 @@ export const adminRefundMolliePayment = onCall({
     uid: data.customerUid, deliveryId, type: "customer_refund", amountMinor,
     currency: "EUR", provider: "mollie", providerRefundId: refund.id, createdAt: FieldValue.serverTimestamp(),
   });
+  await db.collection("ledger").doc(`${deliveryId}_platform_fee_reversed`).set({
+    uid: "platform", deliveryId, type: "platform_commission_reversed",
+    amountMinor: -Number(data.platformFeeMinor ?? 0), currency: "EUR",
+    provider: "mollie", providerRefundId: refund.id, createdAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
   return { refundId, providerRefundId: refund.id, status: refund.status };
 });
 
