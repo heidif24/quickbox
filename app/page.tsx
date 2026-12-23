@@ -253,9 +253,14 @@ export default function Home() {
       const created = result.data as { deliveryId: string };
       const checkout = await httpsCallable(functions, "createMollieCheckout")({ deliveryId: created.deliveryId });
       const checkoutData = checkout.data as { checkoutUrl?: string; paid?: boolean };
-      if (!checkoutData.checkoutUrl) throw new Error("Mollie did not return a checkout URL.");
-      window.location.assign(checkoutData.checkoutUrl);
-      return;
+      if (checkoutData.checkoutUrl) { window.location.assign(checkoutData.checkoutUrl); return; }
+      if (checkoutData.paid) {
+        await httpsCallable(functions, "refreshDeliveryPayment")({ deliveryId: created.deliveryId });
+        const pinResult = await httpsCallable(functions, "getHandoverPins")({ deliveryId: created.deliveryId });
+        setHandoverPins({ deliveryId: created.deliveryId, ...(pinResult.data as { pickupPin: string | null; dropoffPin: string | null }) });
+        setTab("deliveries"); say("Payment confirmed. Your handover PINs are ready."); return;
+      }
+      throw new Error("Mollie did not return a checkout URL.");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not create the request."); }
     finally { setBusy(false); }
   }
