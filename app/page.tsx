@@ -13,8 +13,9 @@ import {
   ArrowRight, Bike, Box, CheckCircle2, Compass, LocateFixed, LogOut,
   MapPin, Package, Plus, Route, ShieldCheck, Wallet,
 } from "lucide-react";
-import { auth, db, firebaseConfigured, getFirebaseSetupMessage, functions } from "@/lib/firebase";
+import { auth, db, firebaseConfigured, getFirebaseSetupMessage, functions, storage } from "@/lib/firebase";
 import { httpsCallable } from "firebase/functions";
+import { ref as storageRef, uploadBytes } from "firebase/storage";
 import { enableCourierNotifications } from "@/lib/notifications";
 
 type Role = "customer" | "courier";
@@ -373,8 +374,8 @@ export default function Home() {
             (tab === "deliveries" && isCourier ? deliveries : ownItems).map((item) => <div key={item.id} style={{ padding: "12px 0", borderBottom: "1px solid #edf1ed" }}>
               <DeliveryRow item={item} isCourier={isCourier}/>
               {isCourier && item.status === "searching" && <button className="btn primary" style={{ marginTop: 9 }} disabled={!courier?.approved || !courier.available || busyId === item.id} onClick={() => accept(item)}>{busyId === item.id ? "Accepting…" : "Accept delivery"} <ArrowRight size={13}/></button>}
-              {isCourier && item.courierUid === user.uid && item.status === "accepted" && <button className="btn primary" style={{ marginTop: 9 }} disabled={busyId === item.id} onClick={() => advance(item, "collected")}>Confirm collection <CheckCircle2 size={14}/></button>}
-              {isCourier && item.courierUid === user.uid && item.status === "collected" && <button className="btn dark" style={{ marginTop: 9 }} disabled={busyId === item.id} onClick={() => advance(item, "delivered")}>Confirm delivery <CheckCircle2 size={14}/></button>}
+              {isCourier && item.courierUid === user.uid && item.status === "accepted" && <label className="btn primary" style={{ marginTop: 9, cursor: "pointer" }}>Verify collection + photo <input type="file" accept="image/*" capture="environment" hidden disabled={busyId === item.id} onChange={(event) => { const file = event.target.files?.[0]; if (file) void advance(item, "collected", file); event.currentTarget.value = ""; }}/><CheckCircle2 size={14}/></label>}
+              {isCourier && item.courierUid === user.uid && item.status === "collected" && <label className="btn dark" style={{ marginTop: 9, cursor: "pointer" }}>Verify delivery + photo <input type="file" accept="image/*" capture="environment" hidden disabled={busyId === item.id} onChange={(event) => { const file = event.target.files?.[0]; if (file) void advance(item, "delivered", file); event.currentTarget.value = ""; }}/><CheckCircle2 size={14}/></label>}
               {!isCourier && item.status === "searching" && <button className="btn outline" style={{ marginTop: 9 }} onClick={() => cancel(item)}>Cancel request</button>}
             </div>)}
         </section>}
