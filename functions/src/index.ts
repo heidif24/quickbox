@@ -267,6 +267,7 @@ export const acceptDelivery = onCall({ region: "europe-west1" }, async (request)
     if (delivery.status !== "searching" || delivery.courierUid) {
       throw new HttpsError("already-exists", "This delivery has already been assigned.");
     }
+    if (delivery.refundStatus === "processing") throw new HttpsError("failed-precondition", "A refund is being processed for this delivery.");
     tx.update(deliveryRef, { courierUid: uid, status: "accepted", acceptedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
     tx.update(offerRef, { status: "accepted", updatedAt: FieldValue.serverTimestamp() });
     tx.update(db.collection("couriers").doc(uid), { available: false, updatedAt: FieldValue.serverTimestamp() });
@@ -342,14 +343,21 @@ export const cancelDelivery = onCall({
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to continue.");
   const deliveryId = requireText(request.data?.deliveryId, "Delivery ID", 128);
   const ref = db.collection("deliveries").doc(deliveryId);
-  const snap = await ref.get();
-  if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
-  const data = snap.data()!;
-  if (data.customerUid !== request.auth.uid) throw new HttpsError("permission-denied", "Only the customer can cancel this request.");
-  if (data.status === "cancelled") return { deliveryId, status: "cancelled" };
-  if (data.status !== "searching") {
-    throw new HttpsError("failed-precondition", "An assigned delivery cannot be cancelled here. Contact support.");
-  }
+  const claim = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
+    const data = snap.data()!;
+    if (data.customerUid !== request.auth!.uid) throw new HttpsError("permission-denied", "Only the customer can cancel this request.");
+    if (data.status === "cancelled") return { data, alreadyCancelled: true };
+    if (data.status !== "searching") throw new HttpsError("failed-precondition", "An assigned delivery cannot be cancelled here. Contact support.");
+    if (data.refundStatus === "processing" && data.refundOperationId !== "customer_cancel") {
+      throw new HttpsError("failed-precondition", "Another refund operation is already in progress.");
+    }
+    if (data.paymentStatus === "paid") tx.update(ref, { refundStatus: "processing", refundOperationId: "customer_cancel", updatedAt: FieldValue.serverTimestamp() });
+    return { data, alreadyCancelled: false };
+  });
+  const data = claim.data;
+  if (claim.alreadyCancelled) return { deliveryId, status: "cancelled" };
   let refund: Record<string, any> | null = null;
   const refundRemaining = Math.max(0, Number(data.priceMinor) - Number(data.refundAmountMinor ?? 0));
   if (data.paymentStatus === "paid" && data.molliePaymentId && refundRemaining > 0) {
@@ -370,7 +378,8 @@ export const cancelDelivery = onCall({
   }
   await ref.update({
     status: "cancelled", refundStatus: refund?.status ?? data.refundStatus ?? null,
-    refundAmountMinor: FieldValue.increment(refundRemaining),
+    refundAmountMinor: Number(data.refundAmountMinor ?? 0) + refundRemaining,
+    refundOperationId: FieldValue.delete(),
     cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
   });
   await db.collection("deliverySecrets").doc(deliveryId).delete();
@@ -875,6 +884,19 @@ export const adminRefundMolliePayment = onCall({
   const refundRef = db.collection("refundRequests").doc(refundId);
   const prior = await refundRef.get();
   if (prior.exists && prior.data()?.providerRefundId) return { refundId, providerRefundId: prior.data()!.providerRefundId };
+  const claim = await db.runTransaction(async (tx) => {
+    const current = await tx.get(ref);
+    if (!current.exists) throw new HttpsError("not-found", "Delivery not found.");
+    const fresh = current.data()!;
+    if (!fresh.molliePaymentId || fresh.paymentStatus !== "paid") throw new HttpsError("failed-precondition", "There is no completed payment to refund.");
+    const remaining = Number(fresh.priceMinor) - Number(fresh.refundAmountMinor ?? 0);
+    if (fresh.status !== "searching" || fresh.courierUid || fresh.payoutStatus === "routed" || amountMinor !== remaining) {
+      throw new HttpsError("failed-precondition", "Automated refunds are limited to the full remaining amount before a courier accepts the job. Other cases require manual review.");
+    }
+    if (fresh.refundStatus === "processing" && fresh.refundOperationId !== refundId) throw new HttpsError("failed-precondition", "Another refund operation is already in progress.");
+    tx.update(ref, { refundStatus: "processing", refundOperationId: refundId, updatedAt: FieldValue.serverTimestamp() });
+    return fresh;
+  });
   await refundRef.set({ deliveryId, amountMinor, reason, status: "processing", requestedBy: request.auth.uid, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   const refund = await mollieRequest(`/payments/${data.molliePaymentId}/refunds`, "POST", {
     amount: { currency: "EUR", value: (amountMinor / 100).toFixed(2) }, description: reason,
@@ -882,7 +904,8 @@ export const adminRefundMolliePayment = onCall({
   await refundRef.set({ providerRefundId: refund.id, status: refund.status, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   await ref.update({
     status: "cancelled", refundStatus: refund.status,
-    refundAmountMinor: FieldValue.increment(amountMinor),
+    refundAmountMinor: Number(claim.refundAmountMinor ?? 0) + amountMinor,
+    refundOperationId: FieldValue.delete(),
     cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
   });
   await db.collection("deliverySecrets").doc(deliveryId).delete();
