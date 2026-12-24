@@ -40,37 +40,19 @@ service cloud.firestore {
       );
       allow delete: if isAdmin();
     }
+    // PIN hashes, encrypted PINs and failed-attempt counters are server-only.
+    // Keep them outside courier-readable delivery documents.
+    match /deliverySecrets/{deliveryId} { allow read, write: if false; }
     match /deliveries/{deliveryId} {
-      allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['customerUid','item','category','pickupAddress','dropoffAddress','note','priceMinor','courierFeeMinor','platformFeeMinor','status','courierUid','pickupPoint','dropoffPoint','createdAt','updatedAt'])
-        && request.resource.data.customerUid == request.auth.uid
-        && request.resource.data.status == 'searching' && request.resource.data.courierUid == null
-        && request.resource.data.pickupPoint is latlng
-        && request.resource.data.priceMinor is int && request.resource.data.priceMinor >= 200
-        && request.resource.data.item is string && request.resource.data.item.size() > 0
-        && request.resource.data.pickupAddress is string && request.resource.data.dropoffAddress is string;
       allow read: if signedIn() && (
         resource.data.customerUid == request.auth.uid
         || resource.data.courierUid == request.auth.uid
+        || isAdmin()
         || (resource.data.status == 'searching' && hasActiveOffer(deliveryId, request.auth.uid))
       );
-      allow update: if signedIn() && (
-        (resource.data.customerUid == request.auth.uid && resource.data.status == 'searching'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['item','category','pickupAddress','dropoffAddress','note','updatedAt']))
-        ||
-        (resource.data.status == 'searching' && resource.data.courierUid == null
-          && courierAvailable(request.auth.uid) && hasActiveOffer(deliveryId, request.auth.uid)
-          && request.resource.data.courierUid == request.auth.uid
-          && request.resource.data.status == 'accepted'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['courierUid','status','updatedAt']))
-        ||
-        (resource.data.courierUid == request.auth.uid
-          && ((resource.data.status == 'accepted' && request.resource.data.status == 'collected')
-            || (resource.data.status == 'collected' && request.resource.data.status == 'delivered'))
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']))
-        || isAdmin()
-      );
-      allow delete: if isAdmin() || (signedIn() && resource.data.customerUid == request.auth.uid && resource.data.status == 'searching');
+      // All delivery creation, assignment, cancellation and handover transitions
+      // are performed by authenticated Cloud Functions using the Admin SDK.
+      allow create, update, delete: if false;
     }
     match /deviceTokens/{uid} {
       allow read: if isOwner(uid) || isAdmin();
@@ -86,7 +68,14 @@ service cloud.firestore {
       allow write: if false;
     }
     match /wallets/{uid} { allow read: if isOwner(uid) || isAdmin(); allow write: if false; }
-    match /ledger/{entryId} { allow read: if signedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
+    match /ledger/{entryId} { allow read: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin()); allow write: if false; }
+    match /supportTickets/{ticketId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+    match /paymentRoutes/{deliveryId} { allow read: if isAdmin(); allow write: if false; }
+    match /refundRequests/{refundId} { allow read: if isAdmin(); allow write: if false; }
+    match /mollieConnectStates/{state} { allow read, write: if false; }
     match /{document=**} { allow read, write: if false; }
   }
 }
