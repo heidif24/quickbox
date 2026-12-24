@@ -219,17 +219,23 @@ export const createDelivery = onCall({ region: "europe-west1", secrets: [QUICKBO
   const pickupPin = newPin();
   const dropoffPin = newPin();
   const ref = db.collection("deliveries").doc();
-  await ref.create({
+  const secretRef = db.collection("deliverySecrets").doc(ref.id);
+  const createBatch = db.batch();
+  createBatch.create(ref, {
     customerUid: request.auth.uid, item, category, pickupAddress, dropoffAddress, note,
     priceMinor, courierFeeMinor, platformFeeMinor, status: "awaiting_payment", paymentStatus: "unpaid", courierUid: null,
     pickupPoint: new GeoPoint(pickupPoint.latitude, pickupPoint.longitude), dropoffPoint: null,
+    createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), dispatchStatus: "queued",
+  });
+  createBatch.create(secretRef, {
+    customerUid: request.auth.uid,
     pickupPinHash: pinDigest(pickupPin, ref.id, request.auth.uid),
     dropoffPinHash: pinDigest(dropoffPin, ref.id, request.auth.uid),
     pickupPinCiphertext: encryptPin(pickupPin, QUICKBOX_PIN_ENCRYPTION_KEY.value()),
     dropoffPinCiphertext: encryptPin(dropoffPin, QUICKBOX_PIN_ENCRYPTION_KEY.value()),
-    createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-    dispatchStatus: "queued",
+    pickupPinAttempts: 0, dropoffPinAttempts: 0, createdAt: FieldValue.serverTimestamp(),
   });
+  await createBatch.commit();
   return { deliveryId: ref.id, priceMinor, courierFeeMinor, platformFeeMinor, status: "awaiting_payment" };
 });
 
@@ -298,31 +304,32 @@ export const verifyDeliveryHandover = onCall({ region: "europe-west1" }, async (
     throw new HttpsError("permission-denied", "The uploaded proof photo does not match this handover.");
   }
   const ref = db.collection("deliveries").doc(deliveryId);
+  const secretRef = db.collection("deliverySecrets").doc(deliveryId);
   const pinIsValid = await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    if (!snap.exists) throw new HttpsError("not-found", "Delivery not found.");
+    const [snap, secretSnap] = await Promise.all([tx.get(ref), tx.get(secretRef)]);
+    if (!snap.exists || !secretSnap.exists) throw new HttpsError("not-found", "Delivery or handover secret not found.");
     const delivery = snap.data()!;
+    const secrets = secretSnap.data()!;
     if (delivery.courierUid !== uid) throw new HttpsError("permission-denied", "Only the assigned courier can verify this handover.");
     if (delivery.paymentStatus !== "paid") throw new HttpsError("failed-precondition", "The customer payment has not been confirmed.");
     const expectedStatus = phase === "pickup" ? "accepted" : "collected";
     const nextStatus = phase === "pickup" ? "collected" : "delivered";
     const hashField = phase === "pickup" ? "pickupPinHash" : "dropoffPinHash";
     const attemptsField = phase === "pickup" ? "pickupPinAttempts" : "dropoffPinAttempts";
+    const ciphertextField = phase === "pickup" ? "pickupPinCiphertext" : "dropoffPinCiphertext";
     if (delivery.status !== expectedStatus) throw new HttpsError("failed-precondition", "This handover is not available at the current delivery stage.");
-    if (Number(delivery[attemptsField] ?? 0) >= 10) throw new HttpsError("resource-exhausted", "Too many incorrect PIN attempts. Contact QuickBox support.");
-    if (delivery[hashField] !== pinDigest(pin, deliveryId, delivery.customerUid)) {
-      tx.update(ref, { [attemptsField]: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
+    if (Number(secrets[attemptsField] ?? 0) >= 10) throw new HttpsError("resource-exhausted", "Too many incorrect PIN attempts. Contact QuickBox support.");
+    if (secrets[hashField] !== pinDigest(pin, deliveryId, delivery.customerUid)) {
+      tx.update(secretRef, { [attemptsField]: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
       return false;
     }
     tx.update(ref, {
       status: nextStatus,
       [phase === "pickup" ? "pickupVerifiedAt" : "deliveredAt"]: FieldValue.serverTimestamp(),
-      [hashField]: FieldValue.delete(),
-      [attemptsField]: FieldValue.delete(),
-      [phase === "pickup" ? "pickupPinCiphertext" : "dropoffPinCiphertext"]: FieldValue.delete(),
       [phase === "pickup" ? "pickupProofPath" : "dropoffProofPath"]: proofPath,
       updatedAt: FieldValue.serverTimestamp(),
     });
+    tx.update(secretRef, { [hashField]: FieldValue.delete(), [attemptsField]: FieldValue.delete(), [ciphertextField]: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
     return true;
   });
   if (!pinIsValid) throw new HttpsError("permission-denied", "The handover PIN is incorrect.");
@@ -364,10 +371,9 @@ export const cancelDelivery = onCall({
   await ref.update({
     status: "cancelled", refundStatus: refund?.status ?? data.refundStatus ?? null,
     refundAmountMinor: FieldValue.increment(refundRemaining),
-    pickupPinHash: FieldValue.delete(), dropoffPinHash: FieldValue.delete(),
-    pickupPinCiphertext: FieldValue.delete(), dropoffPinCiphertext: FieldValue.delete(),
     cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
   });
+  await db.collection("deliverySecrets").doc(deliveryId).delete();
   return { deliveryId, status: "cancelled", refundStatus: refund?.status ?? null };
 });
 
@@ -518,12 +524,13 @@ export const getHandoverPins = onCall({
   if (data.paymentStatus !== "paid" || !["searching", "accepted", "collected"].includes(data.status)) {
     throw new HttpsError("failed-precondition", "Handover PINs are available after payment is confirmed.");
   }
-  if (!data.pickupPinCiphertext && !data.dropoffPinCiphertext) {
-    throw new HttpsError("not-found", "Both handover PINs have already been used. Contact support if you need help.");
-  }
+  const secretSnap = await db.collection("deliverySecrets").doc(deliveryId).get();
+  if (!secretSnap.exists) throw new HttpsError("not-found", "Handover PINs are no longer available. Contact support if you need help.");
+  const secrets = secretSnap.data()!;
+  if (!secrets.pickupPinCiphertext && !secrets.dropoffPinCiphertext) throw new HttpsError("not-found", "Both handover PINs have already been used. Contact support if you need help.");
   return {
-    pickupPin: data.pickupPinCiphertext ? decryptPin(data.pickupPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()) : null,
-    dropoffPin: data.dropoffPinCiphertext ? decryptPin(data.dropoffPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()) : null,
+    pickupPin: secrets.pickupPinCiphertext ? decryptPin(secrets.pickupPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()) : null,
+    dropoffPin: secrets.dropoffPinCiphertext ? decryptPin(secrets.dropoffPinCiphertext, QUICKBOX_PIN_ENCRYPTION_KEY.value()) : null,
   };
 });
 
@@ -876,10 +883,9 @@ export const adminRefundMolliePayment = onCall({
   await ref.update({
     status: "cancelled", refundStatus: refund.status,
     refundAmountMinor: FieldValue.increment(amountMinor),
-    pickupPinHash: FieldValue.delete(), dropoffPinHash: FieldValue.delete(),
-    pickupPinCiphertext: FieldValue.delete(), dropoffPinCiphertext: FieldValue.delete(),
     cancelledAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
   });
+  await db.collection("deliverySecrets").doc(deliveryId).delete();
   await db.collection("ledger").doc(`${refundId}_customer_refund`).create({
     uid: data.customerUid, deliveryId, type: "customer_refund", amountMinor,
     currency: "EUR", provider: "mollie", providerRefundId: refund.id, createdAt: FieldValue.serverTimestamp(),
