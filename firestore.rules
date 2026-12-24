@@ -40,6 +40,9 @@ service cloud.firestore {
       );
       allow delete: if isAdmin();
     }
+    // PIN hashes, encrypted PINs and failed-attempt counters are server-only.
+    // Keep them outside courier-readable delivery documents.
+    match /deliverySecrets/{deliveryId} { allow read, write: if false; }
     match /deliveries/{deliveryId} {
       allow read: if signedIn() && (
         resource.data.customerUid == request.auth.uid
